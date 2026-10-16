@@ -1,0 +1,2761 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>ztoolbox</title>
+    <style>
+      :root {
+        /* #7 deep-blue tech palette */
+        --bg: #0d1117;
+        --chrome: #161b22;
+        --line: #30363d;
+        /* Interactive borders. --line is 1.4-1.6:1 against --field/--raised,
+           which fails WCAG 1.4.11 (3:1 for control boundaries); this is 4.1:1 on
+           --field and 3.8:1 on --raised. --line stays for separators only. */
+        --line-strong: #6e7681;
+        --ink: #e6edf3;
+        --muted: #8b949e;
+        --accent: #3b6cf0;
+        --accent-hi: #58a6ff;
+        --track: #21262d;
+        --warn: #d29922;
+        --hot: #f85149;
+        --panel-opacity: 0.96;
+        --hover: rgb(59 108 240 / 0.12);
+        --danger-bg: rgb(248 81 73 / 0.16);
+        --field: #0d1117;
+        --raised: #161b22;
+        /* Type scale. One notch above Windows' 9pt default so the panel reads
+           as a workspace, not a status strip: 13px body (9.75pt), 12px caption
+           floor — HIG's macOS floor (10pt = 13.3px) is still not adopted
+           wholesale, because this is a 440x680 single-column sheet. */
+        --fs-meta: 12px;
+        --fs-body: 13px;
+        --fs-value: 16px;
+        --fs-title: 18px;
+        /* Controls: one shared face. 30px clears the desktop 28x28pt default
+           (accessibility.md › Controls); 34px is the prominent tier, spent on
+           the one or two primary actions per view (buttons.md › Style). */
+        --ctl-h: 30px;
+        --ctl-h-lg: 34px;
+        --ctl-r: 8px;
+        --font-ui: "Segoe UI", system-ui, sans-serif;
+        --font-num: "Cascadia Code", Consolas, monospace;
+        /* Calendar: 休 green / 班 amber / weekend purple (all ≥4.5:1 on --bg). */
+        --rest: #3fb950;
+        --work: #d29922;
+        --purple: #a371f7;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        font-family: var(--font-ui);
+        user-select: none;
+        -webkit-user-select: none;
+        cursor: default;
+      }
+
+      /* Chrome stays unselectable (drag region, buttons), but the content pane
+         is where numbers, error text and notes live — those are worth copying
+         (labels.md › Best practices: "Make useful label text selectable"). */
+      #content {
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      #content button {
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      /* Focus was previously outline:none on inputs and absent everywhere else,
+         leaving keyboard-only desktop use with no indicator. focus-and-selection.md
+         › Best practices: "Rely on system-provided focus effects." */
+      button:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible,
+      select:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid var(--accent-hi);
+        outline-offset: 2px;
+      }
+
+      #panel {
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        border-radius: 10px;
+        /* Dark content centre — [PANEL PIXEL] expects rgb(13,17,23). The
+           window is transparent so --panel-opacity can blend with the desktop;
+           the self-test forces it to 1 before sampling. */
+        background: rgb(13 17 23 / var(--panel-opacity));
+        color: var(--ink);
+        border: 1px solid var(--line);
+        box-shadow: 0 8px 32px rgb(0 0 0 / 0.45);
+        overflow: hidden;
+      }
+
+      /* ---------------------------------------------------------- title bar */
+      #titlebar {
+        flex: 0 0 38px;
+        display: flex;
+        align-items: center;
+        padding: 0 8px 0 14px;
+        /* Transparent so the panel-level alpha (and desktop show-through)
+           covers the whole window uniformly; structure comes from the border. */
+        background: transparent;
+        border-bottom: 1px solid var(--line);
+        position: relative;
+      }
+
+      #titlebar .title {
+        font-size: var(--fs-value);
+        font-weight: 600;
+        letter-spacing: 0.3px;
+        color: var(--ink);
+      }
+
+      #titlebar .spacer {
+        flex: 1;
+      }
+
+      /* 🌐 📌 ⚙ ✕ share one button face so the titlebar reads as one control row. */
+      #web,
+      #pin,
+      #gear {
+        width: 28px;
+        height: 28px;
+        border: 0;
+        border-radius: var(--ctl-r);
+        background: transparent;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1;
+        cursor: pointer;
+        font-family: inherit;
+        margin-right: 6px;
+      }
+
+      #web:hover,
+      #pin:hover,
+      #gear:hover,
+      #gear.open {
+        background: var(--hover);
+        color: var(--accent-hi);
+      }
+
+      /* Pinned (R4): the button says so, and aria-pressed carries it for AT.
+         R5: the pin *turns* as well, because a shape change reads faster than
+         a tint change. The glyph as drawn points to the lower-left, so -45deg
+         puts the needle straight down ("driven in"); the angle lives in one
+         variable so it can be retuned without touching the state rule. */
+      #pin {
+        --pin-angle: -45deg;
+        transition: transform 0.15s ease;
+      }
+
+      #pin.on {
+        background: var(--hover);
+        color: var(--accent);
+        transform: rotate(var(--pin-angle));
+      }
+
+      /* R1: open failures must be readable in the panel, not only in the log. */
+      #web-err {
+        position: absolute;
+        top: 42px;
+        left: 12px;
+        right: 50px;
+        z-index: 30;
+        padding: 7px 10px;
+        border: 1px solid var(--line-strong);
+        border-radius: 6px;
+        background: var(--raised);
+        color: var(--ink);
+        font-size: var(--fs-meta);
+        line-height: 1.4;
+        word-break: break-all;
+        box-shadow: 0 6px 18px rgb(0 0 0 / 0.45);
+      }
+
+      #web-err[hidden] {
+        display: none;
+      }
+
+      #appearance {
+        position: absolute;
+        top: 42px;
+        right: 8px;
+        z-index: 20;
+        width: 240px;
+        padding: 13px 14px;
+        background: var(--raised);
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      #appearance[hidden] {
+        display: none;
+      }
+
+      #appearance label {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: var(--fs-body);
+        color: var(--muted);
+      }
+
+      #appearance input[type="range"] {
+        flex: 1;
+        accent-color: var(--accent);
+      }
+
+      #appearance .op-val {
+        min-width: 32px;
+        text-align: right;
+        font-family: var(--font-num);
+        font-variant-numeric: tabular-nums;
+        color: var(--ink);
+      }
+
+      #appearance select,
+      #appearance input[type="number"],
+      #appearance input[type="url"] {
+        flex: 1;
+        min-width: 0;
+        padding: 6px 8px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--bg);
+        color: var(--ink);
+        font-size: var(--fs-body);
+        font-family: inherit;
+      }
+
+      #appearance select:focus,
+      #appearance input[type="number"]:focus,
+      #appearance input[type="url"]:focus {
+        border-color: var(--accent-hi);
+      }
+
+      #appearance .sep {
+        border: 0;
+        border-top: 1px solid var(--line);
+        margin: 4px 0;
+      }
+
+      #appearance #go-refresh {
+        align-self: flex-start;
+        min-height: 28px;
+        padding: 5px 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: transparent;
+        color: var(--muted);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      #appearance #go-refresh:hover {
+        border-color: var(--accent);
+        color: var(--accent-hi);
+      }
+
+      #appearance #go-status,
+      #appearance #web-status {
+        font-size: var(--fs-meta);
+        line-height: 1.5;
+        color: var(--muted);
+        word-break: break-all;
+      }
+
+      #appearance #op-reset {
+        align-self: flex-start;
+        min-height: 28px;
+        padding: 5px 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: transparent;
+        color: var(--muted);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      #appearance #op-reset:hover {
+        border-color: var(--accent);
+        color: var(--accent-hi);
+      }
+
+      #close {
+        width: 28px;
+        height: 28px;
+        border: 0;
+        border-radius: var(--ctl-r);
+        background: transparent;
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        font-family: inherit;
+      }
+
+      #close:hover {
+        background: var(--hover);
+        color: var(--ink);
+      }
+
+      /* ------------------------------------------------------------- layout */
+      #body {
+        flex: 1;
+        display: flex;
+        min-height: 0;
+      }
+
+      #nav {
+        flex: 0 0 96px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 10px 8px;
+        background: transparent;
+        border-right: 1px solid var(--line);
+      }
+
+      #nav button {
+        text-align: left;
+        min-height: 36px;
+        padding: 8px 12px;
+        border: 0;
+        border-radius: var(--ctl-r);
+        background: transparent;
+        color: var(--muted);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        line-height: 1.3;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      /* Hover tint puts --muted on a blue wash at 4.09:1; --ink restores 16:1. */
+      #nav button:hover {
+        background: var(--hover);
+        color: var(--ink);
+      }
+
+      #nav button.active {
+        background: rgb(59 108 240 / 0.18);
+        color: var(--accent-hi);
+        box-shadow: inset 2px 0 0 var(--accent);
+      }
+
+      #content {
+        flex: 1;
+        min-width: 0;
+        padding: 16px 18px;
+        overflow: auto;
+        background: transparent;
+      }
+
+      #content h1 {
+        font-size: var(--fs-title);
+        font-weight: 650;
+        letter-spacing: -0.01em;
+        margin: 0 0 10px;
+      }
+
+      #content .note {
+        font-size: var(--fs-body);
+        line-height: 1.7;
+        margin: 0;
+        color: var(--muted);
+      }
+
+      #content .badge {
+        display: inline-block;
+        margin-top: 14px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--track);
+        color: var(--muted);
+        font-size: var(--fs-meta);
+      }
+
+      /* ------------------------------------------------------------ metrics */
+      .metric {
+        margin-bottom: 16px;
+      }
+
+      .metric .row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 8px;
+      }
+
+      /* The value wins: in a narrow panel a long label ("Go 5小时 · 12m 后重置")
+         must give way rather than push $x.xx / $lim out of the row. */
+      .metric .k {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-size: var(--fs-body);
+        color: var(--muted);
+      }
+
+      /* Numbers are the content of this panel, so they get the instrument voice:
+         the same mono face as .timer-big, which also columns the digits up. */
+      .metric .v {
+        flex: 0 0 auto;
+        font-family: var(--font-num);
+        font-size: var(--fs-value);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .metric .bar {
+        height: 7px;
+        border-radius: 4px;
+        background: var(--track);
+        overflow: hidden;
+      }
+
+      .metric .bar i {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: 4px;
+        background: linear-gradient(90deg, var(--accent), var(--accent-hi));
+        transition: width 0.25s linear;
+      }
+
+      .metric .bar i.warn { background: var(--warn); }
+      .metric .bar i.hot { background: var(--hot); }
+
+      .metric .sub {
+        margin-top: 6px;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* #spend is the commented-out RayToken card; #refresh-spend is the Go
+         card's button — both get the same secondary face (a bare <button> in
+         the dark panel renders as a grey OS default). */
+      #spend button,
+      #refresh-spend {
+        margin-top: 10px;
+        min-height: var(--ctl-h);
+        padding: 6px 16px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        color: var(--accent-hi);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      #spend button:hover:not(:disabled),
+      #refresh-spend:hover:not(:disabled) {
+        background: var(--hover);
+        border-color: var(--accent);
+      }
+
+      #spend button:disabled,
+      #refresh-spend:disabled {
+        color: var(--muted);
+        cursor: default;
+      }
+
+      #spend .err {
+        margin-top: 4px;
+        font-size: var(--fs-meta);
+        line-height: 1.5;
+        color: var(--hot);
+        word-break: break-all;
+      }
+
+      .live {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent-hi);
+        box-shadow: 0 0 5px rgb(88 166 255 / 0.5);
+        margin-right: 5px;
+        vertical-align: middle;
+      }
+
+      .live.stale { background: var(--warn); }
+
+      /* ------------------------------------------------------------ favorites */
+      #fav-input {
+        box-sizing: border-box;
+        width: 100%;
+        margin-top: 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--field);
+        color: var(--ink);
+        font-family: inherit;
+        font-size: var(--fs-body);
+        line-height: 1.5;
+        resize: vertical;
+      }
+
+      /* The old ring (accent at 0.35 alpha) measured 1.5:1 against --field —
+         below the 3:1 a focus indicator needs. --accent-hi solid is 7.5:1. */
+      #fav-input:focus,
+      #todo-input:focus,
+      .timer-custom input:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px rgb(88 166 255 / 0.55);
+      }
+
+      .fav-actions {
+        margin-top: 10px;
+        display: flex;
+        gap: 10px;
+      }
+
+      #fav-add {
+        min-height: var(--ctl-h-lg);
+        padding: 7px 20px;
+        border: 0;
+        border-radius: var(--ctl-r);
+        background: var(--accent);
+        color: #fff;
+        font-size: var(--fs-body);
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      #fav-add:hover { background: var(--accent-hi); color: #0d1117; }
+
+      #fav-list {
+        margin-top: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .fav-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 14px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        cursor: pointer;
+      }
+
+      .fav-item:hover { border-color: var(--accent); background: var(--hover); }
+
+      .fav-text {
+        flex: 1;
+        min-width: 0;
+        font-size: var(--fs-body);
+        line-height: 1.5;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .fav-del {
+        flex: 0 0 auto;
+        width: 26px;
+        height: 26px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1;
+        cursor: pointer;
+        font-family: inherit;
+      }
+
+      .fav-del:hover { background: var(--danger-bg); color: var(--hot); }
+
+      /* ---------------------------------------------------------------- todos */
+      .todo-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 10px;
+        font-size: var(--fs-body);
+      }
+
+      .todo-bar button {
+        min-height: var(--ctl-h);
+        padding: 6px 14px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        color: var(--ink);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .todo-bar button:hover { background: var(--hover); border-color: var(--accent); }
+
+      .todo-bar .date-label {
+        font-family: var(--font-num);
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        min-width: 100px;
+        text-align: center;
+      }
+
+      #todo-input {
+        box-sizing: border-box;
+        width: 100%;
+        margin-top: 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--field);
+        color: var(--ink);
+        font-family: inherit;
+        font-size: var(--fs-body);
+        line-height: 1.5;
+      }
+
+      .todo-actions {
+        margin-top: 10px;
+      }
+
+      #todo-add {
+        min-height: var(--ctl-h-lg);
+        padding: 7px 20px;
+        border: 0;
+        border-radius: var(--ctl-r);
+        background: var(--accent);
+        color: #fff;
+        font-size: var(--fs-body);
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      #todo-add:hover { background: var(--accent-hi); color: #0d1117; }
+
+      #todo-list {
+        margin-top: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .todo-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 14px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        cursor: pointer;
+      }
+
+      .todo-item:hover { border-color: var(--accent); background: var(--hover); }
+
+      .todo-check {
+        flex: 0 0 auto;
+        width: 16px;
+        height: 16px;
+        border: 1.5px solid var(--line-strong);
+        border-radius: 4px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: var(--fs-meta);
+        color: transparent;
+        background: var(--field);
+      }
+
+      .todo-item.done .todo-check {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+
+      .todo-text {
+        flex: 1;
+        min-width: 0;
+        font-size: var(--fs-body);
+        line-height: 1.5;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .todo-item.done .todo-text {
+        text-decoration: line-through;
+        color: var(--muted);
+      }
+
+      .todo-del {
+        flex: 0 0 auto;
+        width: 26px;
+        height: 26px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1;
+        cursor: pointer;
+        font-family: inherit;
+      }
+
+      .todo-del:hover { background: var(--danger-bg); color: var(--hot); }
+
+      /* ---------------------------------------------------------------- timer */
+      .timer-big {
+        margin-top: 18px;
+        text-align: center;
+        font-size: 46px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.02em;
+        font-family: var(--font-num);
+        color: var(--accent-hi);
+        text-shadow: 0 0 14px rgb(88 166 255 / 0.4);
+      }
+
+      .timer-big.paused {
+        color: var(--warn);
+        text-shadow: 0 0 14px rgb(210 153 34 / 0.4);
+      }
+      .timer-big.idle {
+        color: var(--muted);
+        text-shadow: none;
+      }
+
+      .timer-state {
+        text-align: center;
+        font-size: var(--fs-body);
+        color: var(--muted);
+        margin-top: 6px;
+        min-height: 18px;
+      }
+
+      .timer-presets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 18px;
+      }
+
+      .timer-presets button,
+      .timer-ctrl button {
+        min-height: var(--ctl-h);
+        padding: 6px 16px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        color: var(--ink);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .timer-presets button:hover,
+      .timer-ctrl button:hover { background: var(--hover); border-color: var(--accent); }
+
+      .timer-custom {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 12px;
+        font-size: var(--fs-body);
+        color: var(--muted);
+      }
+
+      .timer-custom input {
+        box-sizing: border-box;
+        width: 68px;
+        padding: 7px 8px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--field);
+        color: var(--ink);
+        font-family: inherit;
+        font-size: var(--fs-body);
+        text-align: center;
+      }
+
+      .timer-ctrl {
+        display: flex;
+        gap: 10px;
+        margin-top: 20px;
+      }
+
+      .timer-ctrl button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+        min-height: var(--ctl-h-lg);
+        font-weight: 600;
+      }
+
+      .timer-ctrl button.primary:hover { background: var(--accent-hi); color: #0d1117; }
+
+      .timer-ctrl button:disabled {
+        opacity: 0.45;
+        cursor: default;
+        background: var(--raised);
+        color: var(--muted);
+        border-color: var(--line);
+      }
+
+      .timer-hint {
+        margin-top: 16px;
+        font-size: var(--fs-body);
+        line-height: 1.7;
+        color: var(--muted);
+        padding: 12px 14px;
+        background: var(--raised);
+        border: 1px solid var(--line);
+        border-radius: var(--ctl-r);
+      }
+
+      /* ---------------------------------------------------------- calendar
+         Every class is cal- prefixed: bare .badge / textarea / .row already
+         exist elsewhere in this sheet (#content .badge, #fav-input, .metric
+         .row) and would inherit these rules. */
+      #content.cal-mode {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      .calbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: 0 0 auto;
+        margin-top: 6px;
+      }
+
+      .calbar .cal-ym {
+        font-family: var(--font-num);
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        font-size: var(--fs-value);
+        min-width: 104px;
+        white-space: nowrap;
+        text-align: center;
+      }
+
+      .calbar button {
+        min-height: var(--ctl-h);
+        padding: 6px 14px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        color: var(--ink);
+        font-size: var(--fs-body);
+        font-weight: 500;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .calbar button:hover { background: var(--hover); border-color: var(--accent); }
+
+      .calbar button.on {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+
+      .calbar button.on:hover { background: var(--accent-hi); color: #0d1117; }
+
+      .cal-summary {
+        flex: 0 0 auto;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+        margin: 8px 0 10px;
+      }
+
+      /* 一页恰好 3 张卡: cap the scroller at 3 cards + 2 gaps so a 4th card
+         can never enter the 4px visibility margin the self-test measures. */
+      .cal-list {
+        flex: 1;
+        min-height: 0;
+        max-height: calc(3 * 166px + 2 * 10px);
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding-right: 6px;
+        scrollbar-width: thin;
+      }
+
+      .cal-list::-webkit-scrollbar { width: 10px; }
+      .cal-list::-webkit-scrollbar-thumb { background: #21262d; border-radius: 5px; }
+      .cal-list::-webkit-scrollbar-track { background: transparent; }
+
+      .cal-card {
+        flex: 0 0 auto;
+        box-sizing: border-box;
+        min-height: 166px;
+        padding: 14px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--raised);
+        cursor: pointer;
+      }
+
+      .cal-card:hover { border-color: var(--accent); background: var(--hover); }
+
+      /* Selected = accent border + the same inset bar the nav uses for .active.
+         The old --hover tint is gone: [PANEL PIXEL] samples a card at the
+         3/4-height point, and the tint measured 13/20/36 off #0d1117. */
+      .cal-card.sel {
+        border-color: var(--accent);
+        background: var(--raised);
+        box-shadow: inset 2px 0 0 var(--accent);
+      }
+
+      .cal-card.hasrep { border-left: 3px solid var(--accent); }
+
+      .cal-head { display: flex; align-items: center; gap: 10px; }
+
+      .cal-date {
+        font-family: var(--font-num);
+        font-variant-numeric: tabular-nums;
+        font-size: 18px;
+        font-weight: 600;
+        line-height: 1.2;
+      }
+
+      .cal-card.now .cal-date {
+        outline: 2px solid var(--accent-hi);
+        outline-offset: 3px;
+        border-radius: 4px;
+      }
+
+      .cal-wd { font-size: var(--fs-meta); color: var(--muted); }
+      .cal-chips { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+
+      .cal-badge {
+        font-size: 11px;
+        line-height: 1;
+        padding: 3px 6px;
+        border-radius: 4px;
+        font-style: normal;
+        background: var(--track);
+        color: var(--muted);
+        border: 1px solid var(--line);
+      }
+
+      .cal-badge.rest {
+        background: rgb(63 185 80 / 0.18);
+        color: var(--rest);
+        border-color: rgb(63 185 80 / 0.5);
+      }
+
+      .cal-badge.work {
+        background: rgb(210 153 34 / 0.18);
+        color: var(--work);
+        border-color: rgb(210 153 34 / 0.55);
+      }
+
+      .cal-badge.tag {
+        background: rgb(59 108 240 / 0.16);
+        color: var(--accent-hi);
+        border-color: rgb(88 166 255 / 0.4);
+      }
+
+      .cal-sub2 {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 7px;
+      }
+
+      .cal-fest { font-size: var(--fs-body); font-weight: 600; color: var(--accent-hi); }
+      .cal-term { font-size: var(--fs-body); color: var(--rest); }
+      .cal-lunar { font-size: var(--fs-meta); color: var(--muted); }
+
+      .cal-rep {
+        margin-top: 10px;
+        font-size: var(--fs-body);
+        line-height: 1.65;
+        color: #9aa4ae;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+
+      .cal-rep.empty { color: #5c6670; font-style: italic; }
+
+      .cal-foot {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 9px;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+      }
+
+      .cal-foot .cal-todo-cnt { color: var(--ink); }
+      .cal-foot .cal-hint { margin-left: auto; color: #5c6670; }
+
+      .cal-editor {
+        display: none;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px dashed var(--line);
+      }
+
+      .cal-card.open .cal-editor { display: block; }
+      .cal-card.open .cal-rep { display: none; }
+      .cal-card.open .cal-hint { display: none; }
+
+      /* Scoped: bare textarea already styles #fav-input. */
+      .cal-card textarea {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 160px;
+        padding: 12px;
+        resize: vertical;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--field);
+        color: var(--ink);
+        font-family: var(--font-ui);
+        font-size: var(--fs-body);
+        line-height: 1.65;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      .cal-row { display: flex; align-items: center; gap: 10px; margin-top: 9px; }
+      .cal-cnt { font-size: var(--fs-meta); color: var(--muted); }
+      .cal-cnt.saved { color: var(--rest); }
+
+      .cal-todo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        margin-top: 8px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--field);
+        font-size: var(--fs-body);
+        cursor: pointer;
+      }
+
+      .cal-todo .cal-box {
+        flex: 0 0 auto;
+        width: 16px;
+        height: 16px;
+        border: 1.5px solid var(--line-strong);
+        border-radius: 4px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        color: transparent;
+      }
+
+      .cal-todo.done .cal-box { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .cal-todo.done .cal-todo-text { color: var(--muted); text-decoration: line-through; }
+      .cal-todo .cal-todo-text { flex: 1; min-width: 0; }
+      .cal-todo .cal-none { color: var(--muted); }
+
+      /* --------------------------------------------------------- month grid */
+      .cal-list.gridview { gap: 8px; }
+      .cal-list.gridview > * { flex: 0 0 auto; }
+
+      .cal-wdrow {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 6px;
+        margin-bottom: 4px;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+        text-align: center;
+      }
+
+      .cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 6px;
+      }
+
+      .cal-gcell {
+        position: relative;
+        box-sizing: border-box;
+        min-height: 60px;
+        padding: 7px 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        border: 1px solid var(--line);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        cursor: pointer;
+      }
+
+      .cal-gcell.blank {
+        border-color: transparent;
+        background: transparent;
+        cursor: default;
+      }
+
+      .cal-gcell:hover { border-color: var(--accent); background: var(--hover); }
+      .cal-gcell.sel { border-color: var(--accent); background: rgb(59 108 240 / 0.12); }
+      .cal-gcell.now { border-color: var(--accent-hi); box-shadow: inset 0 0 0 1px var(--accent-hi); }
+
+      .cal-gcell .cal-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 2px;
+      }
+
+      .cal-gcell .cal-n {
+        font-family: var(--font-num);
+        font-variant-numeric: tabular-nums;
+        font-size: 15px;
+        font-weight: 600;
+        line-height: 1;
+      }
+
+      .cal-gcell.we .cal-n { color: var(--purple); }
+
+      .cal-gcell .cal-gl {
+        font-size: 10px;
+        line-height: 1.2;
+        color: var(--muted);
+        padding-right: 8px;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+
+      .cal-gcell .cal-gl.f { color: var(--accent-hi); }
+      .cal-gcell .cal-gl.tm { color: var(--rest); }
+      .cal-gcell .cal-badge { padding: 1px 4px; font-size: 10px; flex: 0 0 auto; }
+
+      .cal-gcell .cal-dot {
+        position: absolute;
+        right: 5px;
+        bottom: 5px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent-hi);
+      }
+
+      .cal-legend {
+        flex: 0 0 auto;
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+        padding-top: 10px;
+        margin-top: 10px;
+        border-top: 1px solid var(--line);
+      }
+
+      .cal-legend i { font-style: normal; padding: 1px 4px; border-radius: 3px; }
+
+      /* Success flashes used --accent (4.13:1 on --bg, under the 4.5:1 floor). */
+      #content .ok {
+        color: var(--accent-hi);
+      }
+
+      /* Reduced motion: the bar width transition is decorative — the number is
+         always printed next to the bar — so it stops under reduced motion.
+         The #pin turn is NOT decorative: it is the only shape difference
+         between pinned and not-pinned, so the rotation stays and only its
+         animation is dropped. */
+      @media (prefers-reduced-motion: reduce) {
+        .metric .bar i {
+          transition: none;
+        }
+
+        #pin {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="panel">
+      <header id="titlebar">
+        <span class="title">ztoolbox</span>
+        <span class="spacer"></span>
+        <button
+          id="web"
+          title="在独立窗口打开网页"
+          type="button"
+          aria-label="打开外部网页窗口"
+        >🌐</button>
+        <button
+          id="pin"
+          title="钉住（失焦不隐藏）"
+          type="button"
+          aria-label="钉住面板，失焦不自动隐藏"
+          aria-pressed="false"
+        >📌</button>
+        <button
+          id="gear"
+          title="外观"
+          type="button"
+          aria-label="外观与 Go 设置"
+          aria-controls="appearance"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+        >⚙</button>
+        <div id="appearance" hidden>
+          <label
+            >胶囊
+            <input id="op-cap" type="range" min="60" max="100" step="1" value="92" />
+            <span class="op-val" id="op-cap-v">92%</span>
+          </label>
+          <label
+            >面板
+            <input id="op-pan" type="range" min="80" max="100" step="1" value="96" />
+            <span class="op-val" id="op-pan-v">96%</span>
+          </label>
+          <button id="op-reset" type="button">恢复默认</button>
+          <hr class="sep" />
+          <label
+            >胶囊数据
+            <select id="cap-source">
+              <option value="system">系统</option>
+              <option value="opencode">OpenCode Go</option>
+            </select>
+          </label>
+          <label
+            >Go 卡显示
+            <select id="go-display">
+              <option value="percent">百分比</option>
+              <option value="usage">用量（USD）</option>
+            </select>
+          </label>
+          <label
+            >月限额$
+            <input id="go-limit" type="number" step="1" min="0" placeholder="60" />
+          </label>
+          <label
+            >USD→CNY
+            <input id="fx-rate" type="number" step="0.01" min="0" placeholder="0=不换算" />
+          </label>
+          <button id="go-refresh" type="button">刷新 Go 用量</button>
+          <div id="go-status"></div>
+          <hr class="sep" />
+          <label
+            >网页地址
+            <input
+              id="web-url"
+              type="url"
+              placeholder="https://example.com"
+              spellcheck="false"
+              autocomplete="off"
+            />
+          </label>
+          <div id="web-status"></div>
+        </div>
+        <button id="close" title="关闭" aria-label="关闭面板">&times;</button>
+      </header>
+      <div id="web-err" hidden role="alert"></div>
+      <div id="body">
+        <nav id="nav" aria-label="面板分区"></nav>
+        <main id="content"></main>
+      </div>
+    </div>
+
+    <script>
+      const { invoke } = window.__TAURI__.core;
+
+      const TABS = {
+        monitor: { label: "监控" },
+        fav: { label: "收藏夹" },
+        todo: { label: "待办" },
+        calendar: { label: "日历" },
+        timer: { label: "计时器" },
+        launch: { label: "启动", note: "配置驱动的快捷启动项。", badge: "阶段 2.5" },
+      };
+
+      const nav = document.getElementById("nav");
+      const content = document.getElementById("content");
+      let current = "monitor";
+      let metrics = null;
+      let lastFrameAt = 0;
+      // The monitor view rebuilds its innerHTML on every tick, which would wipe a
+      // button's own "in progress" state, so that state lives out here instead.
+      let refreshingUntil = 0;
+      // OpenCode Go settings/usage. Declared here (not with the gear handlers)
+      // because render() → renderMonitor() reads it on first paint, and a later
+      // `let` would put it in the temporal dead zone and abort the whole script.
+      let opState = null;
+
+      const gb = (mb) => (mb / 1024).toFixed(1);
+      const level = (pct) => (pct >= 90 ? "hot" : pct >= 70 ? "warn" : "");
+
+      function metricBlock(label, pct, sub) {
+        const has = pct !== null && pct !== undefined;
+        const width = has ? Math.max(0, Math.min(100, pct)) : 0;
+        return (
+          `<div class="metric">` +
+          `<div class="row"><span class="k">${label}</span>` +
+          `<span class="v">${has ? pct + "%" : "--"}</span></div>` +
+          `<div class="bar" role="progressbar" aria-label="${escapeHtml(label)}"` +
+          ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(width)}">` +
+          `<i class="${has ? level(pct) : ""}" style="width:${width}%"></i></div>` +
+          (sub ? `<div class="sub">${sub}</div>` : "") +
+          `</div>`
+        );
+      }
+
+      // Today's RayToken spend — commented out (API disabled, 2026-09-24).
+      // Replaced by goCard() below; logic kept for a future RayToken restore.
+      // function spendCard(s) { ... }
+      //
+      // OpenCode Go plan windows (5h / weekly / monthly). Capsule shows compact
+      // percent; the full breakdown lives here. go_display:
+      //   percent — native API percent ("22%")
+      //   usage   — USD used / limit derived from monthly_limit_usd
+      //             (API has no absolute amounts; 5h=20%, week=50%, month=100%)
+      function goCard(go, settings) {
+        const busy = Date.now() < refreshingUntil;
+        const button =
+          `<button id="refresh-spend"${busy ? " disabled" : ""}>` +
+          `${busy ? "刷新中…" : "立即刷新"}</button>`;
+        const rate = Number(settings && settings.usd_cny_rate) || 0;
+        const src = (settings && settings.capsule_source) || "system";
+        const display = (settings && settings.go_display) === "usage" ? "usage" : "percent";
+        const monthlyLimit =
+          Number(settings && settings.monthly_limit_usd) > 0
+            ? Number(settings.monthly_limit_usd)
+            : 60;
+        // Documented Go shape: 5h = 20% of monthly, weekly = 50%, monthly = 100%.
+        const limits = {
+          rolling: monthlyLimit * 0.2,
+          weekly: monthlyLimit * 0.5,
+          monthly: monthlyLimit,
+        };
+        const srcLine =
+          `<div class="sub">胶囊数据源：${src === "opencode" ? "OpenCode Go" : "系统"}` +
+          `（在右上 ⚙ 切换）</div>`;
+        const usd = (n) =>
+          "$" +
+          n.toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          });
+
+        if (!go) {
+          // No key / not fetched yet → placeholder rows at 0 (not "--").
+          const zero =
+            display === "usage" && monthlyLimit > 0
+              ? {
+                  rolling: `${usd(0)} / ${usd(limits.rolling)}`,
+                  weekly: `${usd(0)} / ${usd(limits.weekly)}`,
+                  monthly: `${usd(0)} / ${usd(limits.monthly)}`,
+                }
+              : { rolling: "0%", weekly: "0%", monthly: "0%" };
+          return (
+            `<div class="metric" id="go-card">` +
+            `<div class="row"><span class="k">Go 5小时</span><span class="v">${zero.rolling}</span></div>` +
+            `<div class="row"><span class="k">Go 周</span><span class="v">${zero.weekly}</span></div>` +
+            `<div class="row"><span class="k">Go 月</span><span class="v">${zero.monthly}</span></div>` +
+            `<div class="sub">尚未拉取 · 需环境变量 OC_key</div>` +
+            srcLine +
+            button +
+            `</div>`
+          );
+        }
+
+        const windowRow = (label, w, limit) => {
+          if (!w) {
+            // Missing window (no key yet) → 0% / $0.00 placeholder.
+            const missing =
+              display === "usage" && limit > 0
+                ? `${usd(0)} / ${usd(limit)}`
+                : "0%";
+            return (
+              `<div class="row"><span class="k">${label}</span><span class="v">${missing}</span></div>` +
+              `<div class="bar" role="progressbar" aria-label="${escapeHtml(label)}"` +
+              ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">` +
+              `<i style="width:0%"></i></div>`
+            );
+          }
+          const pct = Math.max(0, Math.min(100, Number(w.percent) || 0));
+          const lvl = pct >= 90 ? "hot" : pct >= 70 ? "warn" : "";
+          const limited = w.status === "rate-limited" ? " · 限流" : "";
+          const age = go.age_secs > 600 ? " · 偏旧" : "";
+          // resetsAt → short remaining, best-effort local parse.
+          let reset = "";
+          if (w.resets_at) {
+            const t = Date.parse(w.resets_at);
+            if (Number.isFinite(t)) {
+              const diff = t - Date.now();
+              if (diff <= 0) reset = " · 即将重置";
+              else {
+                const mins = Math.ceil(diff / 60000);
+                reset =
+                  mins < 60
+                    ? ` · ${mins}m 后重置`
+                    : mins < 48 * 60
+                      ? ` · ${Math.ceil(mins / 60)}h 后重置`
+                      : ` · ${Math.ceil(mins / 1440)}d 后重置`;
+              }
+            }
+          }
+          const pctLabel = pct < 1 && pct >= 0 ? "<1%" : Math.round(pct) + "%";
+          let value = pctLabel;
+          let valueSub = "";
+          if (display === "usage" && limit > 0) {
+            const used = (pct / 100) * limit;
+            const cny = rate > 0 ? ` ≈¥${(used * rate).toFixed(0)}` : "";
+            value = `${usd(used)} / ${usd(limit)}`;
+            valueSub = `<div class="sub">${pctLabel}${cny} · 按月限额 ${usd(monthlyLimit)} 折算</div>`;
+          }
+          return (
+            `<div class="row"><span class="k">${label}${limited}${age}</span>` +
+            `<span class="v">${value}</span></div>` +
+            `<div class="bar" role="progressbar" aria-label="${escapeHtml(label)}"` +
+            ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}">` +
+            `<i class="${lvl}" style="width:${pct}%"></i></div>` +
+            valueSub +
+            (reset ? `<div class="sub">${reset}</div>` : "")
+          );
+        };
+
+        const modeLine =
+          display === "usage"
+            ? `<div class="sub">用量 = percent × 限额（5h 20% · 周 50% · 月 100%）</div>`
+            : `<div class="sub">官方接口 percent · ${go.age_secs}s 前更新</div>`;
+
+        // Rate is only meaningful alongside usage USD (or as a standing note).
+        const fxLine =
+          rate > 0
+            ? `<div class="sub">汇率 1 USD = ¥${rate.toFixed(2)}（手动参考）</div>`
+            : `<div class="sub">未设汇率（齿轮里可填 USD→CNY）</div>`;
+
+        return (
+          `<div class="metric" id="go-card">` +
+          windowRow("Go 5小时", go.rolling, limits.rolling) +
+          windowRow("Go 周", go.weekly, limits.weekly) +
+          windowRow("Go 月", go.monthly, limits.monthly) +
+          modeLine +
+          fxLine +
+          srcLine +
+          (go.error ? `<div class="err">上次查询失败：${escapeHtml(go.error)}</div>` : "") +
+          button +
+          `</div>`
+        );
+      }
+
+      function escapeHtml(value) {
+        return String(value).replace(
+          /[&<>"']/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+        );
+      }
+
+      function renderMonitor() {
+        // A frame older than ~3s means the Rust push stopped, which is worth
+        // showing rather than leaving stale numbers looking live.
+        const stale = !metrics || Date.now() - lastFrameAt > 3000;
+        const m = metrics;
+        content.innerHTML =
+          `<h1><span class="live${stale ? " stale" : ""}"></span>监控</h1>` +
+          metricBlock("CPU", m ? m.cpu : null, null) +
+          metricBlock(
+            "内存",
+            m ? m.mem : null,
+            m ? `${gb(m.mem_used_mb)} / ${gb(m.mem_total_mb)} GB` : null
+          ) +
+          goCard(m ? m.go : null, opState ? opState.settings : null) +
+          // RayToken「今日 TOKEN」卡已注释（API 停用，见 goCard）：
+          // spendCard(m ? m.spend : null) +
+          (stale ? `<p class="note">等待 Rust 侧推送…</p>` : "");
+      }
+
+      // ------------------------------------------------------------------ favorites
+      let favItems = null;
+      let favStatus = "";
+      let favStatusUntil = 0;
+
+      async function loadFavorites() {
+        try {
+          favItems = await invoke("favorites_list");
+        } catch (e) {
+          console.error("favorites_list failed", e);
+          favItems = [];
+        }
+        if (current === "fav") renderFavorites();
+      }
+
+      function favPreview(text) {
+        const oneLine = text.replace(/\s+/g, " ").trim();
+        return oneLine.length > 80 ? oneLine.slice(0, 80) + "…" : oneLine;
+      }
+
+      function renderFavorites() {
+        const items = favItems || [];
+        const status =
+          favStatus && Date.now() < favStatusUntil
+            ? `<p class="note ok" role="status">${escapeHtml(favStatus)}</p>`
+            : "";
+        const list =
+          items.length === 0
+            ? `<p class="note">还没有收藏。在上方输入或粘贴内容后点「添加」。</p>`
+            : items
+                .map(
+                  (it) =>
+                    `<div class="fav-item" data-id="${escapeHtml(it.id)}"` +
+                    ` title="单击复制" role="button" tabindex="0">` +
+                    `<span class="fav-text">${escapeHtml(favPreview(it.text))}</span>` +
+                    `<button class="fav-del" data-del="${escapeHtml(it.id)}"` +
+                    ` title="删除" aria-label="删除这条收藏">×</button>` +
+                    `</div>`
+                )
+                .join("");
+        content.innerHTML =
+          `<h1>收藏夹</h1>` +
+          `<p class="note">手动添加文本；单击条目写入剪贴板。</p>` +
+          `<textarea id="fav-input" rows="3" placeholder="输入或粘贴要收藏的内容…"></textarea>` +
+          `<div class="fav-actions"><button id="fav-add">添加</button></div>` +
+          status +
+          `<div id="fav-list">${list}</div>`;
+      }
+
+      function favFlash(msg) {
+        favStatus = msg;
+        favStatusUntil = Date.now() + 1500;
+        if (current === "fav") renderFavorites();
+      }
+
+      async function favAdd() {
+        const el = document.getElementById("fav-input");
+        const text = el ? el.value : "";
+        try {
+          favItems = await invoke("favorites_add", { text });
+          favFlash("已添加");
+        } catch (e) {
+          favFlash(typeof e === "string" ? e : "添加失败");
+        }
+      }
+
+      async function favCopy(id) {
+        try {
+          await invoke("favorites_copy", { id });
+          favFlash("已复制");
+        } catch (e) {
+          favFlash(typeof e === "string" ? e : "复制失败");
+        }
+      }
+
+      async function favRemove(id) {
+        try {
+          favItems = await invoke("favorites_remove", { id });
+          favFlash("已删除");
+        } catch (e) {
+          favFlash(typeof e === "string" ? e : "删除失败");
+        }
+      }
+
+      // ------------------------------------------------------------------ todos
+      let todoDate = null; // "YYYY-MM-DD"
+      let todoItems = null;
+      let todoStatus = "";
+      let todoStatusUntil = 0;
+
+      function todayStr() {
+        const d = new Date();
+        const p = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      }
+
+      function shiftDate(dateStr, deltaDays) {
+        const [y, m, d] = dateStr.split("-").map(Number);
+        const dt = new Date(y, m - 1, d + deltaDays);
+        const p = (n) => String(n).padStart(2, "0");
+        return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`;
+      }
+
+      async function loadTodos() {
+        if (!todoDate) todoDate = todayStr();
+        try {
+          todoItems = await invoke("todos_list", { date: todoDate });
+        } catch (e) {
+          console.error("todos_list failed", e);
+          todoItems = [];
+        }
+        if (current === "todo") renderTodos();
+      }
+
+      function renderTodos() {
+        const items = todoItems || [];
+        const isToday = todoDate === todayStr();
+        const status =
+          todoStatus && Date.now() < todoStatusUntil
+            ? `<p class="note ok" role="status">${escapeHtml(todoStatus)}</p>`
+            : "";
+        const list =
+          items.length === 0
+            ? `<p class="note">这一天还没有任务。</p>`
+            : items
+                .map(
+                  (it) =>
+                    `<div class="todo-item${it.done ? " done" : ""}" data-id="${escapeHtml(it.id)}"` +
+                    ` title="单击标记完成 / 未完成" role="button" tabindex="0"` +
+                    ` aria-pressed="${it.done ? "true" : "false"}">` +
+                    `<span class="todo-check" aria-hidden="true">✓</span>` +
+                    `<span class="todo-text">${escapeHtml(it.text)}</span>` +
+                    `<button class="todo-del" data-tdel="${escapeHtml(it.id)}"` +
+                    ` title="删除" aria-label="删除这条待办">×</button>` +
+                    `</div>`
+                )
+                .join("");
+        content.innerHTML =
+          `<h1>待办</h1>` +
+          `<div class="todo-bar">` +
+          `<button data-tprev title="前一天" aria-label="前一天">◀</button>` +
+          `<span class="date-label">${escapeHtml(todoDate)}</span>` +
+          `<button data-tnext title="后一天" aria-label="后一天">▶</button>` +
+          (isToday ? "" : `<button data-ttoday aria-label="回到今天">今天</button>`) +
+          `</div>` +
+          `<input id="todo-input" type="text" placeholder="输入新任务，回车添加…" />` +
+          `<div class="todo-actions"><button id="todo-add">添加</button></div>` +
+          status +
+          `<div id="todo-list">${list}</div>`;
+      }
+
+      function todoFlash(msg) {
+        todoStatus = msg;
+        todoStatusUntil = Date.now() + 1500;
+        if (current === "todo") renderTodos();
+      }
+
+      async function todoAdd() {
+        const el = document.getElementById("todo-input");
+        const text = el ? el.value : "";
+        try {
+          todoItems = await invoke("todos_add", { date: todoDate, text });
+          todoFlash("已添加");
+        } catch (e) {
+          todoFlash(typeof e === "string" ? e : "添加失败");
+        }
+      }
+
+      async function todoToggle(id) {
+        try {
+          todoItems = await invoke("todos_toggle", { date: todoDate, id });
+        } catch (e) {
+          todoFlash(typeof e === "string" ? e : "操作失败");
+        }
+      }
+
+      async function todoRemove(id) {
+        try {
+          todoItems = await invoke("todos_remove", { date: todoDate, id });
+          todoFlash("已删除");
+        } catch (e) {
+          todoFlash(typeof e === "string" ? e : "删除失败");
+        }
+      }
+
+      async function todoGoDate(date) {
+        todoDate = date;
+        await loadTodos();
+      }
+
+      // ------------------------------------------------------------- calendar
+      let calY = null;
+      let calM = null;
+      let calView = "list"; // "list" (default) | "grid"
+      let calData = null; // CalMonth from Rust (null = not loaded yet)
+      let calReports = null; // { "YYYY-MM-DD": text }
+      let calTodos = null; // { "YYYY-MM-DD": Todo[] }
+      let calSel = null;
+      let calOpen = null;
+      // One-shot: "land on today" is consumed by the next render, so later
+      // re-renders (todo toggle, autosave) do not yank the list back.
+      let calJump = false;
+      let calSaveTimer = 0;
+      // load generation: a month-step mid-flight must not paint the old month.
+      let calSeq = 0;
+
+      const CAL_WD = ["日", "一", "二", "三", "四", "五", "六"]; // JS index (0=Sun)
+
+      function calWeekday(d) {
+        return (d.wd + 1) % 7; // Rust wd: 0=Mon..6=Sun -> JS: 0=Sun..6=Sat
+      }
+
+      function calLunarLabel(d) {
+        if (!d.lunar_month) return "";
+        return d.month_start ? d.lunar_month + d.lunar_day : d.lunar_day;
+      }
+
+      async function loadCal() {
+        const seq = ++calSeq;
+        if (calY === null) {
+          calY = parseInt(todayStr().slice(0, 4), 10);
+          calM = parseInt(todayStr().slice(5, 7), 10);
+          // No selection on first paint: the list must open at day 1 so a
+          // page starts with the month's first three cards.
+        }
+        const y = calY;
+        const m = calM;
+        try {
+          const [month, reports] = await Promise.all([
+            invoke("cal_month", { y, m }),
+            invoke("daily_month", { y, m }),
+          ]);
+          if (seq !== calSeq) return;
+          calData = month;
+          calReports = reports || {};
+          const keys = month.days.map((d) => d.date);
+          const lists = await Promise.all(
+            keys.map((k) => invoke("todos_list", { date: k }).catch(() => []))
+          );
+          if (seq !== calSeq) return;
+          const byDate = {};
+          keys.forEach((k, i) => {
+            byDate[k] = lists[i] || [];
+          });
+          calTodos = byDate;
+        } catch (e) {
+          console.error("cal_month failed", e);
+          if (seq === calSeq) {
+            calData = null;
+            calReports = {};
+            calTodos = {};
+          }
+        }
+        if (seq !== calSeq || current !== "calendar") return;
+        renderCalendar();
+      }
+
+      function calTodosHtml(k, items) {
+        if (!items.length) {
+          return `<div class="cal-todo"><span class="cal-none">这一天没有待办</span></div>`;
+        }
+        return items
+          .map(
+            (it) =>
+              `<div class="cal-todo${it.done ? " done" : ""}" data-ctoggle="${escapeHtml(k)}"` +
+              ` data-cid="${escapeHtml(it.id)}" title="单击标记完成 / 未完成">` +
+              `<i class="cal-box">✓</i>` +
+              `<span class="cal-todo-text">${escapeHtml(it.text)}</span>` +
+              `</div>`
+          )
+          .join("");
+      }
+
+      function calListHtml(mm, today) {
+        let html = "";
+        for (const d of mm.days) {
+          const k = d.date;
+          const dd = parseInt(k.slice(8, 10), 10);
+          const wd = calWeekday(d);
+          const we = d.wd >= 5;
+          const rep = (calReports && calReports[k]) || "";
+          const tds = (calTodos && calTodos[k]) || [];
+          const done = tds.filter((t) => t.done).length;
+          const lunar = calLunarLabel(d);
+          let sub = "";
+          if (d.festival) sub += `<span class="cal-fest">${escapeHtml(d.festival)}</span>`;
+          if (d.term) sub += `<span class="cal-term">${escapeHtml(d.term)}</span>`;
+          if (lunar && !(d.festival && d.term)) {
+            sub += `<span class="cal-lunar">农历 ${escapeHtml(lunar)}</span>`;
+          }
+          const chips =
+            (d.rest === true
+              ? `<i class="cal-badge rest">休</i>`
+              : d.rest === false
+                ? `<i class="cal-badge work">班</i>`
+                : "") + (k === today ? `<i class="cal-badge tag">今天</i>` : "");
+          html +=
+            `<div class="cal-card${k === calSel ? " sel" : ""}${k === calOpen ? " open" : ""}` +
+            `${k === today ? " now" : ""}${rep ? " hasrep" : ""}" data-k="${k}">` +
+            `<div class="cal-head">` +
+            `<span class="cal-date">${mm.m}/${dd}</span>` +
+            `<span class="cal-wd">周${CAL_WD[wd]}${we ? " · 周末" : ""}</span>` +
+            `<span class="cal-chips">${chips}</span>` +
+            `</div>` +
+            `<div class="cal-sub2">${sub}</div>` +
+            `<div class="cal-rep${rep ? "" : " empty"}">${escapeHtml(rep || "这一天还没有日报。")}</div>` +
+            `<div class="cal-foot">` +
+            (tds.length
+              ? `<span class="cal-todo-cnt">待办 ${done}/${tds.length}</span>`
+              : `<span>待办 0</span>`) +
+            `<span class="cal-hint">点击展开 ▾</span>` +
+            `</div>` +
+            `<div class="cal-editor">` +
+            `<textarea placeholder="写这天的日报，输入即自动保存…">${escapeHtml(rep)}</textarea>` +
+            `<div class="cal-row"><span class="cal-cnt">${rep.length} 字 · 停止输入即自动保存</span></div>` +
+            calTodosHtml(k, tds) +
+            `</div>` +
+            `</div>`;
+        }
+        return html;
+      }
+
+      function calGridHtml(mm, today) {
+        // wd of day 1 is exactly the number of blank cells (Mon-first).
+        const lead = mm.days.length ? mm.days[0].wd : 0;
+        let html =
+          `<div class="cal-wdrow">` +
+          ["一", "二", "三", "四", "五", "六", "日"]
+            .map((x) => `<span>${x}</span>`)
+            .join("") +
+          `</div><div class="cal-grid">`;
+        for (let i = 0; i < lead; i++) html += `<div class="cal-gcell blank"></div>`;
+        for (const d of mm.days) {
+          const k = d.date;
+          const dd = parseInt(k.slice(8, 10), 10);
+          const rep = (calReports && calReports[k]) || "";
+          const mark = d.festival || d.term || calLunarLabel(d) || "";
+          const cls = [
+            "cal-gcell",
+            d.wd >= 5 ? "we" : "",
+            k === calSel ? "sel" : "",
+            k === today ? "now" : "",
+            rep ? "hasrep" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          html +=
+            `<div class="${cls}" data-k="${k}">` +
+            `<span class="cal-top"><span class="cal-n">${dd}</span>` +
+            (d.rest === true
+              ? `<i class="cal-badge rest">休</i>`
+              : d.rest === false
+                ? `<i class="cal-badge work">班</i>`
+                : "") +
+            `</span>` +
+            `<span class="cal-gl${d.festival ? " f" : d.term ? " tm" : ""}">${escapeHtml(mark)}</span>` +
+            (rep ? `<i class="cal-dot"></i>` : "") +
+            `</div>`;
+        }
+        return html + `</div>`;
+      }
+
+      function renderCalendar() {
+        content.classList.add("cal-mode");
+        if (!calData) {
+          content.innerHTML = `<h1>日历</h1><p class="note">加载中…</p>`;
+          return;
+        }
+        const mm = calData;
+        const today = todayStr();
+        const isGrid = calView === "grid";
+        const holiday = mm.holiday_table
+          ? `法定放假 ${mm.rest_count} 天 · 调休上班 ${mm.work_count} 天`
+          : "该年放假安排未内置";
+        const summary =
+          `${mm.days.length} 天 · ${holiday} · ` +
+          (isGrid ? "点某天跳到列表写日报" : "点卡片展开写日报");
+
+        const bar =
+          `<div class="calbar">` +
+          `<button id="cal-prev" aria-label="上一月">◀</button>` +
+          `<span class="cal-ym">${mm.y} 年 ${mm.m} 月</span>` +
+          `<button id="cal-next" aria-label="下一月">▶</button>` +
+          `<button id="cal-today" style="margin-left:auto">今天</button>` +
+          `<button id="cal-tgl" class="${isGrid ? "on" : ""}"` +
+          ` title="在整月视图 / 列表视图之间切换">${isGrid ? "列表视图" : "整月视图"}</button>` +
+          `</div>` +
+          `<div class="cal-summary">${escapeHtml(summary)}</div>`;
+
+        const legend =
+          `<div class="cal-legend">` +
+          `<span><i class="cal-badge rest">休</i> 法定放假</span>` +
+          `<span><i class="cal-badge work">班</i> 调休上班</span>` +
+          `<span style="color:var(--purple)">紫字 = 周末</span>` +
+          (isGrid
+            ? `<span>圆点 = 有日报</span>`
+            : `<span>左边蓝条 = 有日报</span>`) +
+          `</div>`;
+
+        // innerHTML rebuild destroys the focused node: remember the caret so a
+        // re-render (todo toggle, month step) does not kick the user out of the
+        // daily-report field.
+        const ae = document.activeElement;
+        const keep =
+          ae && ae.matches && ae.matches(".cal-card textarea")
+            ? { k: ae.closest(".cal-card").dataset.k, s: ae.selectionStart, e: ae.selectionEnd }
+            : null;
+
+        content.innerHTML =
+          `<h1>日历</h1>` +
+          bar +
+          `<div class="cal-list${isGrid ? " gridview" : ""}">` +
+          (isGrid ? calGridHtml(mm, today) : calListHtml(mm, today)) +
+          `</div>` +
+          legend;
+
+        if (keep) {
+          const card = content.querySelector(`.cal-card[data-k="${keep.k}"]`);
+          const ta = card && card.querySelector("textarea");
+          if (ta) {
+            ta.focus();
+            try {
+              ta.setSelectionRange(keep.s, keep.e);
+            } catch (_) {}
+          }
+        }
+
+        const list = content.querySelector(".cal-list");
+        const jumpToday = calJump;
+        calJump = false;
+
+        if (isGrid) {
+          if (jumpToday && list) {
+            const cell = list.querySelector(".cal-gcell.now");
+            if (cell) {
+              const lr = list.getBoundingClientRect();
+              const cr = cell.getBoundingClientRect();
+              if (cr.top < lr.top + 1) list.scrollTop += cr.top - lr.top;
+              else if (cr.bottom > lr.bottom - 1) list.scrollTop += cr.bottom - lr.bottom;
+            }
+          }
+        } else if (list) {
+          const k = jumpToday ? today : calOpen || calSel;
+          const card = k && list.querySelector(`.cal-card[data-k="${k}"]`);
+          if (card) {
+            // Top-align the target card. The browser clamps near month end,
+            // which lands on a card boundary — the self-test measures exactly
+            // 3 visible cards, and an auto-opened (~400px) card would not.
+            list.scrollTop = card.offsetTop - list.offsetTop;
+          }
+        }
+      }
+
+      function calRender() {
+        if (calData === null) {
+          content.classList.add("cal-mode");
+          content.innerHTML = `<h1>日历</h1><p class="note">加载中…</p>`;
+          loadCal();
+        } else {
+          renderCalendar();
+        }
+      }
+
+      function calStep(delta) {
+        let m = calM + delta;
+        let y = calY;
+        if (m < 1) {
+          m = 12;
+          y -= 1;
+        }
+        if (m > 12) {
+          m = 1;
+          y += 1;
+        }
+        if (y < 1900 || y > 2100) return;
+        calY = y;
+        calM = m;
+        calOpen = null;
+        calData = null;
+        calRender();
+      }
+
+      // Entering the calendar tab always lands on today: today's month, no card
+      // auto-open (an open card is ~400px tall and breaks the 3-per-page cap),
+      // plus a one-shot scroll that renderCalendar consumes.
+      function calEnter() {
+        const t = todayStr();
+        const y = parseInt(t.slice(0, 4), 10);
+        const m = parseInt(t.slice(5, 7), 10);
+        if (y !== calY || m !== calM) {
+          calY = y;
+          calM = m;
+          calData = null;
+        }
+        calSel = t;
+        calOpen = null;
+        calJump = true;
+      }
+
+      function calToday() {
+        const t = todayStr();
+        const y = parseInt(t.slice(0, 4), 10);
+        const m = parseInt(t.slice(5, 7), 10);
+        const moved = y !== calY || m !== calM;
+        calY = y;
+        calM = m;
+        calSel = t;
+        calOpen = t;
+        if (moved) {
+          calData = null;
+          calRender();
+        } else {
+          renderCalendar();
+        }
+      }
+
+      // 400ms debounce autosave — the storage round-trip itself (no save button).
+      function calAutosave(card, textarea, cnt) {
+        const k = card.dataset.k;
+        const text = textarea.value.replace(/\s+$/, "");
+        invoke("daily_set", { date: k, text })
+          .then((saved) => {
+            const value = saved || "";
+            if (calReports) calReports[k] = value;
+            const has = !!value;
+            card.classList.toggle("hasrep", has);
+            const rep = card.querySelector(".cal-rep");
+            if (rep) {
+              rep.textContent = value || "这一天还没有日报。";
+              rep.classList.toggle("empty", !has);
+            }
+            if (cnt) {
+              cnt.classList.add("saved");
+              cnt.textContent =
+                `${value.length} 字 · 已自动保存 ${new Date().toTimeString().slice(0, 5)}`;
+            }
+          })
+          .catch((e) => {
+            if (cnt) cnt.textContent = `保存失败：${e}`;
+          });
+      }
+
+      async function calTodoToggle(date, id) {
+        if (!calTodos) return;
+        try {
+          calTodos[date] = await invoke("todos_toggle", { date, id });
+          renderCalendar();
+        } catch (e) {
+          console.error("todos_toggle failed", e);
+        }
+      }
+
+      // ----------------------------------------------------------------- timer
+      let timerView = null; // TimerView from Rust
+      let timerStatus = "";
+      let timerStatusUntil = 0;
+
+      async function loadTimerStatus() {
+        try {
+          timerView = await invoke("timer_status");
+        } catch (e) {
+          console.error("timer_status failed", e);
+          timerView = {
+            active: false,
+            paused: false,
+            running: false,
+            label: "",
+            tag: "",
+            remaining_secs: 0,
+            total_secs: 0,
+          };
+        }
+        if (current === "timer") renderTimer();
+      }
+
+      function renderTimer() {
+        const v = timerView;
+        const active = v && v.active;
+        const big = active ? v.label : "--:--";
+        const bigClass = !active ? "idle" : v.paused ? "paused" : "";
+        const state = !active
+          ? "未开始"
+          : v.paused
+            ? "已暂停"
+            : "进行中 · 胶囊已横置显示倒计时";
+        const status =
+          timerStatus && Date.now() < timerStatusUntil
+            ? `<p class="timer-state ok" role="status">${escapeHtml(timerStatus)}</p>`
+            : `<p class="timer-state">${state}</p>`;
+        const canStart = !active;
+        const canPause = active && v.running;
+        const canResume = active && v.paused;
+        const canStop = active;
+        content.innerHTML =
+          `<h1>计时器</h1>` +
+          `<div class="timer-big ${bigClass}">${escapeHtml(big)}</div>` +
+          status +
+          `<div class="timer-presets">` +
+          `<button data-tpreset="60" ${canStart ? "" : "disabled"}>1 分</button>` +
+          `<button data-tpreset="300" ${canStart ? "" : "disabled"}>5 分</button>` +
+          `<button data-tpreset="600" ${canStart ? "" : "disabled"}>10 分</button>` +
+          `<button data-tpreset="1500" ${canStart ? "" : "disabled"}>25 分</button>` +
+          `</div>` +
+          `<div class="timer-custom">` +
+          `<span>自定义</span>` +
+          `<input id="timer-mins" type="number" min="1" max="180" value="5" ${canStart ? "" : "disabled"} />` +
+          `<span>分钟</span>` +
+          `</div>` +
+          `<div class="timer-ctrl">` +
+          `<button id="timer-start" class="primary" ${canStart ? "" : "disabled"}>开始</button>` +
+          (canResume
+            ? `<button id="timer-resume">继续</button>`
+            : `<button id="timer-pause" ${canPause ? "" : "disabled"}>暂停</button>`) +
+          `<button id="timer-stop" ${canStop ? "" : "disabled"}>停止</button>` +
+          `</div>` +
+          `<p class="timer-hint">计时进行中时，屏幕上的胶囊会变成横条大号倒计时；结束后恢复 CPU / 内存 / 已用，并系统提示 + 提示音。重启不恢复进行中的计时。</p>`;
+      }
+
+      function timerFlash(msg) {
+        timerStatus = msg;
+        timerStatusUntil = Date.now() + 1500;
+        if (current === "timer") renderTimer();
+      }
+
+      async function timerStart(secs) {
+        try {
+          timerView = await invoke("timer_start", { secs });
+          timerFlash("已开始");
+        } catch (e) {
+          timerFlash(typeof e === "string" ? e : "开始失败");
+        }
+      }
+
+      async function timerPause() {
+        try {
+          timerView = await invoke("timer_pause");
+        } catch (e) {
+          timerFlash(typeof e === "string" ? e : "暂停失败");
+        }
+      }
+
+      async function timerResume() {
+        try {
+          timerView = await invoke("timer_resume");
+        } catch (e) {
+          timerFlash(typeof e === "string" ? e : "继续失败");
+        }
+      }
+
+      async function timerStop() {
+        try {
+          timerView = await invoke("timer_stop");
+          timerFlash("已停止");
+        } catch (e) {
+          timerFlash(typeof e === "string" ? e : "停止失败");
+        }
+      }
+
+      function timerStartCustom() {
+        const el = document.getElementById("timer-mins");
+        const mins = el ? parseInt(el.value, 10) : NaN;
+        if (!Number.isFinite(mins) || mins < 1 || mins > 180) {
+          timerFlash("自定义需为 1–180 分钟");
+          return;
+        }
+        timerStart(mins * 60);
+      }
+
+      function render() {
+        content.classList.remove("cal-mode");
+        for (const b of nav.children) {
+          const on = b.dataset.tab === current;
+          b.classList.toggle("active", on);
+          if (on) b.setAttribute("aria-current", "page");
+          else b.removeAttribute("aria-current");
+        }
+
+        if (current === "monitor") {
+          renderMonitor();
+          return;
+        }
+
+        if (current === "fav") {
+          if (favItems === null) {
+            loadFavorites();
+            content.innerHTML = `<h1>收藏夹</h1><p class="note">加载中…</p>`;
+          } else {
+            renderFavorites();
+          }
+          return;
+        }
+
+        if (current === "todo") {
+          if (todoItems === null) {
+            loadTodos();
+            content.innerHTML = `<h1>待办</h1><p class="note">加载中…</p>`;
+          } else {
+            renderTodos();
+          }
+          return;
+        }
+
+        if (current === "calendar") {
+          calRender();
+          return;
+        }
+
+        if (current === "timer") {
+          if (timerView === null) {
+            loadTimerStatus();
+            content.innerHTML = `<h1>计时器</h1><p class="note">加载中…</p>`;
+          } else {
+            renderTimer();
+          }
+          return;
+        }
+
+        const t = TABS[current];
+        content.innerHTML =
+          `<h1>${t.label}</h1><p class="note">${t.note}</p>` +
+          `<p class="badge">${t.badge} · 待实现</p>`;
+      }
+
+      for (const [key, t] of Object.entries(TABS)) {
+        const b = document.createElement("button");
+        b.textContent = t.label;
+        b.dataset.tab = key;
+        b.addEventListener("click", () => {
+          current = key;
+          // Every trip into the calendar lands on today (month + scroll).
+          if (key === "calendar") calEnter();
+          render();
+        });
+        nav.appendChild(b);
+      }
+      render();
+
+      // The panel is fed by the very same push the capsule uses.
+      window.__TAURI__.event.listen("metrics", (e) => {
+        metrics = e.payload;
+        lastFrameAt = Date.now();
+        if (current === "monitor") renderMonitor();
+        // Timer: keep the panel's big clock in sync without a full re-render
+        // when only the seconds changed (avoids stomping the custom-minutes field).
+        if (e.payload.timer && current === "timer") {
+          const wasActive = !!(timerView && timerView.active);
+          timerView = e.payload.timer;
+          const big = document.querySelector(".timer-big");
+          const st = document.querySelector(".timer-state");
+          if (big) {
+            const label = timerView.label || "--:--";
+            if (big.textContent !== label) big.textContent = label;
+            big.classList.toggle("paused", !!timerView.paused);
+            big.classList.toggle("idle", false);
+          }
+          if (st && !(timerStatus && Date.now() < timerStatusUntil)) {
+            st.textContent = timerView.paused
+              ? "已暂停"
+              : timerView.running
+                ? "进行中 · 胶囊已横置显示倒计时"
+                : "未开始";
+          }
+          // When the timer ends, buttons must re-enable — full refresh on edge.
+          if (wasActive !== !!timerView.active) renderTimer();
+        } else if (!e.payload.timer && current === "timer" && timerView && timerView.active) {
+          timerView = { ...timerView, active: false, running: false, paused: false, label: "", remaining_secs: 0 };
+          renderTimer();
+        } else if (e.payload.timer) {
+          timerView = e.payload.timer;
+        }
+        // Seam: lets the Rust side prove the panel is really being fed.
+        invoke("report_panel_metrics", {
+          cpu: e.payload.cpu,
+          mem: e.payload.mem,
+          usedMb: e.payload.mem_used_mb,
+          totalMb: e.payload.mem_total_mb,
+        });
+      });
+
+      // Re-evaluate staleness even when no frame arrives.
+      setInterval(() => {
+        if (current === "monitor") renderMonitor();
+      }, 2000);
+
+      // The ✕ destroys the window; losing focus only hides it, and the Rust side
+      // decides whether the next capsule click reopens it or closes it for good.
+      document.getElementById("close").addEventListener("click", () => {
+        invoke("close_panel");
+      });
+
+      // -------------------------------------------------------------- web (R1)
+      const webBtn = document.getElementById("web");
+      const webErr = document.getElementById("web-err");
+      const webUrl = document.getElementById("web-url");
+      const webStatus = document.getElementById("web-status");
+      let webSaveTimer = 0;
+      let webErrTimer = 0;
+
+      function showWebError(message) {
+        webErr.textContent = message;
+        webErr.hidden = false;
+        clearTimeout(webErrTimer);
+        webErrTimer = setTimeout(() => {
+          webErr.hidden = true;
+        }, 8000);
+      }
+
+      async function loadWebUrl() {
+        try {
+          const v = await invoke("web_url_get");
+          webUrl.value = v || "";
+          webStatus.textContent = v ? "已保存：" + v : "尚未设置网址";
+        } catch (e) {
+          webStatus.textContent = "读取失败：" + e;
+        }
+      }
+
+      async function saveWebUrl() {
+        try {
+          const v = await invoke("web_url_set", { url: webUrl.value });
+          webUrl.value = v;
+          webStatus.textContent = "已保存：" + v;
+        } catch (e) {
+          // Rejected by the Rust side (scheme / host / length). Keep it visible.
+          webStatus.textContent = "错误：" + e;
+          showWebError("网址无效：" + e);
+        }
+      }
+
+      webUrl.addEventListener("input", () => {
+        clearTimeout(webSaveTimer);
+        webSaveTimer = setTimeout(saveWebUrl, 400);
+      });
+      webUrl.addEventListener("change", () => {
+        clearTimeout(webSaveTimer);
+        saveWebUrl();
+      });
+
+      webBtn.addEventListener("click", async () => {
+        webBtn.disabled = true;
+        try {
+          const url = await invoke("open_web");
+          webErr.hidden = true;
+          webStatus.textContent = "已打开：" + url;
+        } catch (e) {
+          showWebError("打开失败：" + e);
+          webStatus.textContent = "错误：" + e;
+        } finally {
+          webBtn.disabled = false;
+        }
+      });
+
+      loadWebUrl();
+
+      // -------------------------------------------------------------- pin (R4)
+      // The state itself lives in Rust and resets with the window, so the button
+      // asks on load instead of assuming.
+      const pinBtn = document.getElementById("pin");
+      let pinned = false;
+
+      function paintPin() {
+        pinBtn.classList.toggle("on", pinned);
+        pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
+        pinBtn.title = pinned
+          ? "已钉住：失焦不再隐藏（再点一次解除）"
+          : "钉住：失焦不自动隐藏";
+      }
+
+      pinBtn.addEventListener("click", async () => {
+        try {
+          pinned = await invoke("panel_pin", { pinned: !pinned });
+        } catch (e) {
+          console.error("panel_pin failed", e);
+        }
+        paintPin();
+      });
+
+      invoke("panel_pin", {})
+        .then((v) => {
+          pinned = !!v;
+          paintPin();
+        })
+        .catch(() => {});
+
+      // ------------------------------------------------------------- appearance
+      let appearance = { capsule_opacity: 0.92, panel_opacity: 0.96 };
+      const opCap = document.getElementById("op-cap");
+      const opPan = document.getElementById("op-pan");
+      const opCapV = document.getElementById("op-cap-v");
+      const opPanV = document.getElementById("op-pan-v");
+      let opDebounce = 0;
+
+      function paintAppearance() {
+        document.documentElement.style.setProperty(
+          "--panel-opacity",
+          String(appearance.panel_opacity)
+        );
+        if (opCap) {
+          opCap.value = String(Math.round(appearance.capsule_opacity * 100));
+          opCapV.textContent = opCap.value + "%";
+        }
+        if (opPan) {
+          opPan.value = String(Math.round(appearance.panel_opacity * 100));
+          opPanV.textContent = opPan.value + "%";
+        }
+      }
+
+      async function loadAppearance() {
+        try {
+          appearance = await invoke("appearance_get");
+        } catch (e) {
+          console.error("appearance_get failed", e);
+        }
+        paintAppearance();
+      }
+
+      async function saveAppearance(capsulePct, panelPct) {
+        try {
+          appearance = await invoke("appearance_set", {
+            capsule: capsulePct / 100,
+            panel: panelPct / 100,
+          });
+          paintAppearance();
+        } catch (e) {
+          console.error("appearance_set failed", e);
+        }
+      }
+
+      function onOpacityInput() {
+        const c = parseInt(opCap.value, 10);
+        const p = parseInt(opPan.value, 10);
+        opCapV.textContent = c + "%";
+        opPanV.textContent = p + "%";
+        // Optimistic local apply; persist on a short debounce.
+        document.documentElement.style.setProperty("--panel-opacity", String(p / 100));
+        clearTimeout(opDebounce);
+        opDebounce = setTimeout(() => saveAppearance(c, p), 80);
+      }
+
+      if (opCap) opCap.addEventListener("input", onOpacityInput);
+      if (opPan) opPan.addEventListener("input", onOpacityInput);
+      document.getElementById("op-reset").addEventListener("click", () => {
+        if (opCap) opCap.value = "92";
+        if (opPan) opPan.value = "96";
+        onOpacityInput();
+      });
+
+      document.getElementById("gear").addEventListener("click", (e) => {
+        e.stopPropagation();
+        const box = document.getElementById("appearance");
+        const open = box.hasAttribute("hidden");
+        if (open) box.removeAttribute("hidden");
+        else box.setAttribute("hidden", "");
+        document.getElementById("gear").classList.toggle("open", open);
+        document.getElementById("gear").setAttribute("aria-expanded", open ? "true" : "false");
+      });
+
+      loadAppearance();
+
+      // Capsule listens too; broadcast keeps both windows in sync when the
+      // panel slider moves.
+      window.__TAURI__.event.listen("appearance-changed", (e) => {
+        appearance = e.payload;
+        paintAppearance();
+      }).catch(() => {});
+
+      // ------------------------------------------------------------- opencode go
+      const capSource = document.getElementById("cap-source");
+      const fxRate = document.getElementById("fx-rate");
+      const goDisplay = document.getElementById("go-display");
+      const goLimit = document.getElementById("go-limit");
+      const goStatus = document.getElementById("go-status");
+      let opSaveDebounce = 0;
+
+      function paintOp() {
+        const s = (opState && opState.settings) || {
+          capsule_source: "system",
+          usd_cny_rate: 0,
+          go_display: "percent",
+          monthly_limit_usd: 60,
+        };
+        if (capSource) capSource.value = s.capsule_source || "system";
+        if (fxRate) fxRate.value = s.usd_cny_rate ? String(s.usd_cny_rate) : "";
+        if (goDisplay) goDisplay.value = s.go_display === "usage" ? "usage" : "percent";
+        if (goLimit) {
+          const lim = Number(s.monthly_limit_usd);
+          goLimit.value = Number.isFinite(lim) && lim > 0 ? String(lim) : "";
+        }
+        if (goStatus) {
+          const u = opState && opState.usage;
+          if (!u) goStatus.textContent = "未拉取 · 需 OC_key";
+          else if (u.error) goStatus.textContent = "错误：" + u.error;
+          else goStatus.textContent = `已更新 · ${u.age_secs}s 前`;
+        }
+        if (current === "monitor") renderMonitor();
+      }
+
+      async function loadOp() {
+        try {
+          opState = await invoke("opencode_get");
+        } catch (e) {
+          console.error("opencode_get failed", e);
+        }
+        paintOp();
+      }
+
+      async function saveOp(source, rate, display, monthlyLimit) {
+        try {
+          opState = await invoke("opencode_set", {
+            source,
+            rate,
+            display,
+            monthlyLimit,
+          });
+          paintOp();
+        } catch (e) {
+          console.error("opencode_set failed", e);
+        }
+      }
+
+      function onOpInput() {
+        const source = capSource ? capSource.value : "system";
+        const rate = fxRate ? parseFloat(fxRate.value) || 0 : 0;
+        const display = goDisplay && goDisplay.value === "usage" ? "usage" : "percent";
+        const monthlyLimit = goLimit ? parseFloat(goLimit.value) || 60 : 60;
+        // Optimistic local paint; persist on a short debounce.
+        if (goStatus) goStatus.textContent = "保存中…";
+        clearTimeout(opSaveDebounce);
+        opSaveDebounce = setTimeout(
+          () => saveOp(source, rate, display, monthlyLimit),
+          80
+        );
+      }
+
+      if (capSource) capSource.addEventListener("change", onOpInput);
+      if (fxRate) fxRate.addEventListener("input", onOpInput);
+      if (goDisplay) goDisplay.addEventListener("change", onOpInput);
+      if (goLimit) goLimit.addEventListener("input", onOpInput);
+
+      const goRefreshBtn = document.getElementById("go-refresh");
+      if (goRefreshBtn) {
+        goRefreshBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          refreshingUntil = Date.now() + 2000;
+          goRefreshBtn.disabled = true;
+          goRefreshBtn.textContent = "刷新中…";
+          invoke("opencode_refresh").catch(() => {});
+          setTimeout(() => {
+            loadOp();
+            goRefreshBtn.disabled = false;
+            goRefreshBtn.textContent = "刷新 Go 用量";
+          }, 1200);
+        });
+      }
+
+      window.__TAURI__.event.listen("opencode-changed", (e) => {
+        opState = e.payload;
+        paintOp();
+      }).catch(() => {});
+
+      loadOp();
+
+      // Delegated: monitor view rebuilds innerHTML every tick; favorites rebuild
+      // on every action. Direct listeners would be lost.
+      content.addEventListener("click", (e) => {
+        if (e.target.id === "refresh-spend") {
+          refreshingUntil = Date.now() + 2000;
+          invoke("opencode_refresh").catch(() => {});
+          setTimeout(loadOp, 1200);
+          return;
+        }
+        if (e.target.id === "fav-add") {
+          favAdd();
+          return;
+        }
+        const del = e.target.closest("[data-del]");
+        if (del) {
+          e.stopPropagation();
+          favRemove(del.getAttribute("data-del"));
+          return;
+        }
+        const item = e.target.closest(".fav-item");
+        if (item && item.dataset.id) {
+          favCopy(item.dataset.id);
+          return;
+        }
+
+        // --- todos ---
+        if (e.target.id === "todo-add") {
+          todoAdd();
+          return;
+        }
+        if (e.target.closest("[data-tprev]")) {
+          todoGoDate(shiftDate(todoDate, -1));
+          return;
+        }
+        if (e.target.closest("[data-tnext]")) {
+          todoGoDate(shiftDate(todoDate, 1));
+          return;
+        }
+        if (e.target.closest("[data-ttoday]")) {
+          todoGoDate(todayStr());
+          return;
+        }
+        const tdel = e.target.closest("[data-tdel]");
+        if (tdel) {
+          e.stopPropagation();
+          todoRemove(tdel.getAttribute("data-tdel"));
+          return;
+        }
+        const titem = e.target.closest(".todo-item");
+        if (titem && titem.dataset.id) {
+          todoToggle(titem.dataset.id);
+          return;
+        }
+
+        // --- calendar ---
+        if (e.target.closest("#cal-prev")) {
+          calStep(-1);
+          return;
+        }
+        if (e.target.closest("#cal-next")) {
+          calStep(1);
+          return;
+        }
+        if (e.target.closest("#cal-today")) {
+          calToday();
+          return;
+        }
+        if (e.target.closest("#cal-tgl")) {
+          calView = calView === "grid" ? "list" : "grid";
+          if (calView === "grid") calOpen = null;
+          renderCalendar();
+          return;
+        }
+        const gcell = e.target.closest(".cal-gcell[data-k]");
+        if (gcell) {
+          // Grid -> list, that day selected and scrolled to (real delegation).
+          calSel = gcell.dataset.k;
+          calOpen = null;
+          calView = "list";
+          renderCalendar();
+          return;
+        }
+        const ctoggle = e.target.closest(".cal-todo[data-ctoggle]");
+        if (ctoggle) {
+          e.stopPropagation();
+          calTodoToggle(ctoggle.getAttribute("data-ctoggle"), ctoggle.dataset.cid);
+          return;
+        }
+        // Clicks inside the open editor (textarea, todo rows) must never fold
+        // the card: the delegated branch below would rebuild innerHTML and drop
+        // focus/IME state, making the daily-report field impossible to type in.
+        if (e.target.closest(".cal-editor")) return;
+        const calCard = e.target.closest(".cal-card");
+        if (calCard) {
+          const k = calCard.dataset.k;
+          if (calOpen === k) calOpen = null;
+          else {
+            calOpen = k;
+            calSel = k;
+          }
+          renderCalendar();
+          return;
+        }
+
+        // --- timer ---
+        if (e.target.id === "timer-start") {
+          timerStartCustom();
+          return;
+        }
+        if (e.target.id === "timer-pause") {
+          timerPause();
+          return;
+        }
+        if (e.target.id === "timer-resume") {
+          timerResume();
+          return;
+        }
+        if (e.target.id === "timer-stop") {
+          timerStop();
+          return;
+        }
+        const preset = e.target.closest("[data-tpreset]");
+        if (preset) {
+          timerStart(parseInt(preset.getAttribute("data-tpreset"), 10));
+        }
+      });
+
+      // Daily report: no save button — stop typing for 400ms and daily_set runs.
+      content.addEventListener("input", (e) => {
+        const ta = e.target.closest(".cal-card textarea");
+        if (!ta) return;
+        const card = ta.closest(".cal-card");
+        const cnt = card.querySelector(".cal-cnt");
+        if (cnt) {
+          cnt.classList.remove("saved");
+          cnt.textContent = `${ta.value.length} 字 · 输入中…`;
+        }
+        clearTimeout(calSaveTimer);
+        calSaveTimer = setTimeout(() => calAutosave(card, ta, cnt), 400);
+      });
+
+      // Enter in the todo input submits (input is rebuilt on every render, so
+      // listen on content with capture for keydown bubbling from the field).
+      content.addEventListener("keydown", (e) => {
+        if (e.target.id === "todo-input" && e.key === "Enter") {
+          e.preventDefault();
+          todoAdd();
+          return;
+        }
+        // List rows carry role=button but are divs: Enter/Space must do what the
+        // delegated click handler does, or the panel is mouse-only.
+        if (
+          (e.key === "Enter" || e.key === " ") &&
+          e.target.matches(".fav-item, .todo-item")
+        ) {
+          e.preventDefault();
+          e.target.click();
+        }
+      });
+
+      // Esc only reaches this window while it holds focus. Once focus moves
+      // elsewhere the close button (or the capsule) is the way out.
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") invoke("close_panel");
+      });
+
+      // The title bar doubles as the drag handle. `data-tauri-drag-region` does
+      // not work on decorations:false windows, so this goes through Win32.
+      document.getElementById("titlebar").addEventListener("mousedown", (e) => {
+        if (
+          e.button !== 0 ||
+          e.target.id === "close" ||
+          e.target.id === "gear" ||
+          // 📌 and 🌐 are buttons, not drag handles: their mousedown must never
+          // enter start_drag's Win32 move loop ([P8] measures DRAG_REQ).
+          e.target.id === "pin" ||
+          e.target.id === "web" ||
+          (e.target.closest && e.target.closest("#appearance"))
+        ) {
+          return;
+        }
+        invoke("start_drag");
+      });
+    </script>
+  </body>
+</html>

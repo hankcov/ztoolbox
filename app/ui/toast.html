@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>ztoolbox</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        user-select: none;
+      }
+      #toast {
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        background: linear-gradient(165deg, #0b0f16 0%, #121826 50%, #1a2233 100%);
+        color: #e6edf3;
+        border-radius: 12px;
+        border: 1px solid rgb(59 108 240 / 0.45);
+        box-shadow: inset 0 1px 0 rgb(88 166 255 / 0.35);
+        padding: 8px;
+        text-align: center;
+      }
+      #toast .t {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        /* Full-strength #8b949e on the gradient is 5.8:1; the old 0.7 alpha
+           dropped it to 3.5:1, under the 4.5:1 floor for 12px text. */
+        color: #8b949e;
+      }
+      #toast .m {
+        font-size: 15px;
+        font-weight: 600;
+        color: #58a6ff;
+        text-shadow: 0 0 8px rgb(88 166 255 / 0.5);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="toast">
+      <div class="t">ztoolbox 计时</div>
+      <div class="m">时间到</div>
+    </div>
+  </body>
+</html>

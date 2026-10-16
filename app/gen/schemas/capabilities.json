@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Capability for the capsule window: it listens to metrics pushed from Rust and calls two app commands.","local":true,"windows":["capsule","panel"],"permissions":["core:event:allow-listen","core:event:allow-unlisten"]}}

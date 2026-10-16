@@ -1,0 +1,215 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>ztoolbox capsule</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        /* No text selection / native drag inside the capsule. */
+        user-select: none;
+        -webkit-user-select: none;
+        cursor: default;
+      }
+
+      #capsule {
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+        border-radius: 24px;
+        /* Deep-blue gradient (#7). --opacity is set from appearance.json so the
+           background can alpha-blend with the desktop while text stays opaque.
+           T3 samples this with --opacity forced to 1. */
+        background: linear-gradient(
+          165deg,
+          rgb(11 15 22 / var(--opacity, 0.92)) 0%,
+          rgb(18 24 38 / var(--opacity, 0.92)) 50%,
+          rgb(26 34 51 / var(--opacity, 0.92)) 100%
+        );
+        box-shadow: inset 0 0 0 1px rgb(59 108 240 / 0.45);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-evenly;
+        color: #e6edf3;
+        font-family: "Segoe UI", system-ui, sans-serif;
+      }
+
+      .row {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        line-height: 1.1;
+        border-top: 1px solid rgb(255 255 255 / 0.05);
+      }
+      .row:first-of-type {
+        border-top: 0;
+      }
+
+      /* Labels are secondary to the numbers, but they still carry meaning
+         ("内存" is what the % below it refers to). Full-strength #8b949e on the
+         gradient reads 5.8:1; the old 0.55 alpha dropped that to 2.6:1, and 8px
+         was under any platform's floor. 11px keeps the row inside the 48px box
+         and clears the [T3] background band (row 1 bottom ≈42px, probe at 47px). */
+      .tag {
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        color: #8b949e;
+      }
+
+      .val {
+        font-size: 14px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        text-shadow: 0 0 6px rgb(88 166 255 / 0.4);
+      }
+
+      /* The used-memory row carries a unit-suffixed count ("15.3G"), which is wider
+         than "12%" at the same size. 48px of capsule is the real constraint. */
+      #v-used {
+        font-size: 13px;
+        letter-spacing: -0.02em;
+      }
+
+      #v-cpu,
+      #v-mem {
+        font-size: 14px;
+      }
+
+      /* Liveness dot: dims when metrics stop arriving. Blue (#58a6ff) matches
+         the #7 tech palette; green was the phase-1 colour. */
+      #live {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: #58a6ff;
+        box-shadow: 0 0 5px rgb(88 166 255 / 0.55);
+        transition: background 0.3s;
+        animation: live-pulse 2s ease-in-out infinite;
+      }
+      #live.stale {
+        background: #6b7280;
+        box-shadow: none;
+        animation: none;
+      }
+      @keyframes live-pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.45;
+        }
+      }
+
+      /* ------------------------------------------------- timer (horizontal) */
+      /* While a countdown runs the Rust side resizes the window to 160x48;
+         this class only flips the flex direction and swaps which children
+         are visible. Shape authority stays in Rust. */
+      #capsule.timer-mode {
+        flex-direction: row;
+        justify-content: space-evenly;
+        gap: 8px;
+        padding: 0 10px;
+      }
+      #capsule.timer-mode .row {
+        display: none;
+      }
+      #capsule.timer-mode #timer-block {
+        display: flex;
+      }
+      #timer-block {
+        display: none;
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        justify-content: space-evenly;
+      }
+      #timer-tag {
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        color: #8b949e;
+        flex: 0 0 auto;
+      }
+      #v-timer {
+        font-size: 17px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.01em;
+        flex: 0 0 auto;
+        color: #58a6ff;
+        text-shadow: 0 0 8px rgb(88 166 255 / 0.45);
+      }
+      #capsule.timer-mode #live {
+        flex: 0 0 auto;
+        margin-left: 2px;
+      }
+      /* Remaining-time bar under the horizontal timer (width set from metrics). */
+      #timer-bar {
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 6px;
+        height: 2px;
+        border-radius: 1px;
+        background: rgb(255 255 255 / 0.08);
+        overflow: hidden;
+        display: none;
+      }
+      #capsule.timer-mode #timer-bar {
+        display: block;
+      }
+      #timer-bar i {
+        display: block;
+        height: 100%;
+        width: 100%;
+        background: linear-gradient(90deg, #3b6cf0, #58a6ff);
+        transition: width 0.3s linear;
+      }
+
+      /* The pulse is the only carrier of "metrics are still arriving", so under
+         reduced motion it stops and the colour difference (blue vs #6b7280) plus
+         the stopped animation state carries the meaning instead. */
+      @media (prefers-reduced-motion: reduce) {
+        #live {
+          animation: none;
+        }
+        #timer-bar i {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="capsule">
+      <div class="row">
+        <span class="tag" id="t-cpu">CPU</span>
+        <span class="val" id="v-cpu">--</span>
+      </div>
+      <div class="row">
+        <span class="tag" id="t-mem">内存</span>
+        <span class="val" id="v-mem">--</span>
+      </div>
+      <div class="row">
+        <span class="tag" id="t-used">已用</span>
+        <span class="val" id="v-used">--</span>
+      </div>
+      <div id="timer-block">
+        <span id="timer-tag">计时</span>
+        <span id="v-timer">00:00</span>
+      </div>
+      <div id="live"></div>
+      <div id="timer-bar"><i></i></div>
+    </div>
+    <script src="main.js"></script>
+  </body>
+</html>

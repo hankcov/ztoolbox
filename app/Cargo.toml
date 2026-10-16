@@ -1,0 +1,33 @@
+[package]
+name = "ztoolbox"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "ztoolbox"
+path = "src/main.rs"
+
+# Phase 1 deliberately keeps this minimal: Tauri + Tauri's build script only.
+# System metrics and window dragging are done through raw Win32 FFI
+# (GetSystemTimes / GlobalMemoryStatusEx / ReleaseCapture), so no extra crates
+# and no network are needed.
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# HTTP for the RayToken usage query. Default features are deliberate: they select
+# native-tls, which on Windows is SChannel. rustls is NOT an option here because
+# its default backend `aws-lc-rs` is absent from the offline cache, and `ring`
+# would need a C toolchain that this machine does not have.
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

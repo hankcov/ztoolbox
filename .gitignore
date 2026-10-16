@@ -1,0 +1,24 @@
+# ── 构建产物 ──
+target/
+node_modules/
+
+# ── 运行与自检日志 ──
+*.log
+*.err
+*.out
+
+# ── 工具工作区（非产品代码）──
+.workbuddy/
+.opencode/
+.agents/
+
+# ── 编辑器 / 系统 ──
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+*.swp
+
+# 刻意不忽略：
+#   app/gen/schemas/  —— 仅 300 KB；忽略它会让新克隆在极端情况下缺少 ACL schema
+#   Cargo.lock        —— 应用（非库）应当提交，锁定可复现的依赖

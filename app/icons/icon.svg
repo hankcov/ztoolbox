@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- ztoolbox app / tray / window icon (design source).
+       Rasterize at 16/24/32/48/64/128/256 and pack every size into icon.ico
+       (32px first: tauri-codegen takes entries()[0] as the window/tray icon);
+        icon.png is the 256px export. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f8dff" />
+      <stop offset="0.6" stop-color="#2b5ce0" />
+      <stop offset="1" stop-color="#1a3ba0" />
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.45" stop-color="#060e24" stop-opacity="0" />
+      <stop offset="1" stop-color="#060e24" stop-opacity="0.22" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed plate: the tray and desktop show no mask, so the corners are
+       ours to round. Same blue the panel uses for its accent. -->
+  <rect x="0" y="0" width="512" height="512" rx="104" fill="url(#plate)" />
+  <rect x="0" y="0" width="512" height="512" rx="104" fill="url(#shade)" />
+
+  <!-- The mark: a Z built from three round-capped capsules — the product's
+       signature pill, folded into the letterform. No sharp corners anywhere,
+       stroke is 12.9% of the canvas so it survives a 16px tray slot, and every
+       stroke is the same solid white: a two-tone Z reads as a rendering fault
+       once the diagonal shrinks. -->
+  <g fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="66">
+    <path d="M362 170 150 342" />
+    <path d="M150 170 H362" />
+    <path d="M150 342 H362" />
+  </g>
+</svg>
