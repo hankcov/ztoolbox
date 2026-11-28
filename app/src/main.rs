@@ -40,6 +40,8 @@ mod timer;
 mod appearance;
 mod opencode;
 mod web;
+mod ai;
+mod traffic;
 
 // ---------------------------------------------------------------- win32 types
 
@@ -83,9 +85,9 @@ const MOUSEEVENTF_LEFTUP: DWORD = 0x0004;
 
 /// Target capsule size in **logical** pixels (vertical / idle).
 /// Physical = logical × window scale_factor (PLAN 纪律 6). At 100% these equal
-/// the physical size; at 175% (DpiValue=3) setup's LogicalSize yields 84×280.
-const CAPSULE_W: i32 = 48;
-const CAPSULE_H: i32 = 160;
+/// the physical size; at 175% (DpiValue=3) setup's LogicalSize yields 98×333.
+const CAPSULE_W: i32 = 56;
+const CAPSULE_H: i32 = 190;
 /// Horizontal shape while a countdown owns the capsule (width x height swapped).
 const CAPSULE_TIMER_W: i32 = 160;
 const CAPSULE_TIMER_H: i32 = 48;
@@ -298,6 +300,9 @@ struct Metrics {
     capsule_source: String,
     /// Countdown view for the capsule / panel. None (absent) when idle.
     timer: Option<timer::TimerView>,
+    /// Global NIC speed, labels already formatted Rust-side (G3).
+    /// `None` = warm-up (first second) → the capsule shows "—".
+    net: Option<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -323,6 +328,19 @@ static MOVES: AtomicU32 = AtomicU32::new(0);
 /// buttons never enters the Win32 drag loop (their mousedown is excluded).
 static DRAG_REQ: AtomicU32 = AtomicU32::new(0);
 static LAST_POS: Mutex<(i32, i32)> = Mutex::new((0, 0));
+
+/// N5: what the capsule actually painted for the net speed row, as reported by its
+/// own DOM. "Rust sent a speed" and "the capsule shows a speed" are different
+/// claims; this is the second one, arriving from the front-end on change only.
+static LAST_NET: Mutex<Option<String>> = Mutex::new(None);
+
+#[tauri::command]
+fn report_net(text: String) {
+    if let Ok(mut slot) = LAST_NET.lock() {
+        *slot = Some(text.clone());
+    }
+    log(format!("[NET ROWS] {text}"));
+}
 
 /// Counts successful panel builds, so the automated test can prove the panel was
 /// actually created even if it later gets toggled closed.
@@ -443,6 +461,7 @@ fn build_metrics(_app: &AppHandle) -> Option<Metrics> {
         go,
         capsule_source,
         timer,
+        net: traffic::snapshot(),
     })
 }
 
@@ -546,7 +565,7 @@ pub(crate) fn notify_timer_done(app: &AppHandle) {
     }
 }
 
-/// Swap the capsule between vertical (48x160) and horizontal timer (160x48).
+/// Swap the capsule between vertical (56x190) and horizontal timer (160x48).
 /// Keeps the geometric centre, then clamps the new rect into the work area of
 /// the monitor the capsule is on.
 /// Uses SetWindowPos (size+position atomically) — not set_size — so the
@@ -973,7 +992,7 @@ const PANEL_HIDDEN_TTL: Duration = Duration::from_millis(700);
 /// Returns 0 whenever the query fails or there is no hidden border - both leave
 /// the gap exactly as written.
 fn panel_frame_dx(app: &AppHandle) -> i32 {
-    let Some(panel) = app.get_webview_window("panel") else {
+    let Some(panel) = app.panel() else {
         return 0;
     };
     let Ok(h) = panel.hwnd() else { return 0 };
@@ -1093,12 +1112,17 @@ fn panel_anchor(app: &AppHandle, panel_w: i32, panel_h: i32) -> Option<(i32, i32
     Some((x, y))
 }
 
-/// The panel's real outer size. `inner_size()` and the resulting window rect
-/// differ by 16x8 here, so anchoring must use the measured value.
-fn panel_outer_size(panel: &tauri::WebviewWindow) -> (i32, i32) {
-    if let Ok(h) = panel.hwnd() {
+/// The panel's real outer size, measured off its HWND. `inner_size()` and the
+/// resulting window rect differ by 16x8 here, so anchoring must use the measured
+/// value.
+///
+/// Takes a raw handle rather than a window type on purpose: the panel is a
+/// `WebviewWindow` while it is being created and a `Panel` afterwards (see
+/// `Panel`), and this measurement does not care which.
+fn panel_outer_size(hwnd: isize) -> (i32, i32) {
+    if hwnd != 0 {
         let mut r = RECT::default();
-        unsafe { GetWindowRect(h.0 as isize, &mut r) };
+        unsafe { GetWindowRect(hwnd, &mut r) };
         if r.right > r.left && r.bottom > r.top {
             return (r.right - r.left, r.bottom - r.top);
         }
@@ -1109,10 +1133,10 @@ fn panel_outer_size(panel: &tauri::WebviewWindow) -> (i32, i32) {
 /// Keeps the panel glued to the capsule. Without this the panel stays where it was
 /// opened and the capsule walks away from it.
 fn follow_panel(app: &AppHandle) {
-    let Some(panel) = app.get_webview_window("panel") else {
+    let Some(panel) = app.panel() else {
         return;
     };
-    let (pw, ph) = panel_outer_size(&panel);
+    let (pw, ph) = panel_outer_size(panel.hwnd().ok().map(|h| h.0).unwrap_or(0));
     if let Some((x, y)) = panel_anchor(app, pw, ph) {
         let _ = panel.set_position(tauri::PhysicalPosition::new(x, y));
     }
@@ -1143,7 +1167,7 @@ fn spawn_blur_watch(app: &AppHandle) {
                 log(format!("[PANEL WATCH] gen={gen} superseded"));
                 return; // reopened: the newer watcher owns the window now
             }
-            let Some(panel) = app.get_webview_window("panel") else {
+            let Some(panel) = app.panel() else {
                 log(format!("[PANEL WATCH] gen={gen} panel gone"));
                 return;
             };
@@ -1239,7 +1263,7 @@ fn toggle_panel(app: &AppHandle) {
 /// Builds, closes or reopens the panel. Must run OFF the main thread - see
 /// `toggle_panel`.
 fn toggle_panel_inner(app: &AppHandle) {
-    if let Some(existing) = app.get_webview_window("panel") {
+    if let Some(existing) = app.panel() {
         // Visible: the capsule click closes it, as it always did.
         //
         // Hidden: the blur rule got there first (§七 #15). If that hide happened
@@ -1323,7 +1347,7 @@ fn toggle_panel_inner(app: &AppHandle) {
             // Measure and place it while it is still hidden, then reveal.
             let panel_hwnd = panel.hwnd().map(|h| h.0 as isize).unwrap_or(0);
             let visible_before_show = unsafe { IsWindowVisible(panel_hwnd) };
-            let (pw, ph) = panel_outer_size(&panel);
+            let (pw, ph) = panel_outer_size(panel.hwnd().map(|h| h.0 as isize).unwrap_or(0));
             let anchor = panel_anchor(app, pw, ph);
             if let Some((x, y)) = anchor {
                 let _ = panel.set_position(tauri::PhysicalPosition::new(x, y));
@@ -1377,7 +1401,7 @@ fn toggle_panel_inner(app: &AppHandle) {
             let sampled_hwnd = panel.hwnd().ok().map(|h| h.0 as isize);
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(700));
-                let Some(p) = sampler.get_webview_window("panel") else {
+                let Some(p) = sampler.panel() else {
                     return;
                 };
                 let Ok(ph) = p.hwnd() else { return };
@@ -1412,7 +1436,7 @@ fn toggle_panel_inner(app: &AppHandle) {
                 // The window can be destroyed while this sampler sleeps (a close
                 // from a selftest, or ✕ from the user): sampling at a dead rect
                 // reads the desktop and reports a phantom colour mismatch.
-                if sampler.get_webview_window("panel").is_none() {
+                if sampler.panel().is_none() {
                     unsafe { ReleaseDC(0, sdc) };
                     log("[PANEL PIXEL] skipped - the panel is gone".to_string());
                     return;
@@ -1517,7 +1541,7 @@ fn start_drag(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String
 #[tauri::command]
 fn close_panel(app: AppHandle) {
     log("[PANEL] close requested from the UI".to_string());
-    if let Some(p) = app.get_webview_window("panel") {
+    if let Some(p) = app.panel() {
         let _ = p.close();
     }
 }
@@ -1961,7 +1985,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
     unsafe { SetCursorPos(cx2, cy2) };
     nap(500);
     for attempt in 1..=3 {
-        if app.get_webview_window("panel").is_some() {
+        if app.panel().is_some() {
             break;
         }
         log(format!("[SIM 2/3] synthetic click #{attempt} at ({cx2},{cy2})"));
@@ -1974,7 +1998,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
 
     // Does the panel actually hold focus? Esc depends on it, so measure it rather
     // than inferring it from the event log.
-    if let Some(p) = app.get_webview_window("panel") {
+    if let Some(p) = app.panel() {
         if let Ok(ph) = p.hwnd() {
             let fg = unsafe { GetForegroundWindow() };
             log(format!(
@@ -2108,7 +2132,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
     //     loses focus, so this expectation flipped from true to false.
     //     Show and focus it first: stage 3 dragged the capsule, which can leave the
     //     panel visible-but-unfocused, and this assertion is about THIS steal.
-    let panel_before = match app.get_webview_window("panel") {
+    let panel_before = match app.panel() {
         Some(p) => {
             let _ = p.show();
             let _ = p.set_focus();
@@ -2123,7 +2147,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
     nap(3000);
     let fg_after_steal = unsafe { GetForegroundWindow() };
     let panel_hwnd_after = app
-        .get_webview_window("panel")
+        .panel()
         .and_then(|p| p.hwnd().ok())
         .map(|h| h.0 as isize)
         .unwrap_or(0);
@@ -2131,7 +2155,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
         "[SIM 4/5] foreground after steal={fg_after_steal:#x} panel={panel_hwnd_after:#x}"
     ));
     let panel_after = app
-        .get_webview_window("panel")
+        .panel()
         .map(|w| w.is_visible().unwrap_or(false))
         .unwrap_or(false);
     log(format!(
@@ -2144,7 +2168,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
     //     unreachable until the app restarts. Stage 5 closes a *visible* panel
     //     this way, which is the normal close path again.
     let mut reopened = false;
-    if !panel_after && app.get_webview_window("panel").is_some() {
+    if !panel_after && app.panel().is_some() {
         // Already >700ms past the hide (stage 4 waits 3000ms), so this click is
         // past PANEL_HIDDEN_TTL and must reopen rather than count as a close.
         // Retried like stages 1-3: stray input at the machine (a human click, a
@@ -2160,7 +2184,7 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
             unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
             nap(1500);
             let visible_now = app
-                .get_webview_window("panel")
+                .panel()
                 .map(|w| w.is_visible().unwrap_or(false))
                 .unwrap_or(false);
             log(format!(
@@ -2180,11 +2204,11 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
     //     reversible, closing is not). Retried for the same reason as 4b.
     let mut closed = false;
     for attempt in 1..=3 {
-        if let Some(p) = app.get_webview_window("panel") {
+        if let Some(p) = app.panel() {
             let _ = p.close();
         }
         nap(700);
-        if app.get_webview_window("panel").is_none() {
+        if app.panel().is_none() {
             closed = true;
             break;
         }
@@ -2217,15 +2241,151 @@ fn simulate_input(hwnd: HWND, app: AppHandle) {
     ));
 }
 
-/// One JS expression evaluated in the panel, with its string result. Used by
-/// `pin_selftest` to click the real 📌 button and to read its `aria-pressed`
-/// back - claims about the DOM can only be settled by the DOM.
-fn eval_string(window: &tauri::WebviewWindow, js: &str) -> Option<String> {
+const PANEL_LABEL: &str = "panel";
+
+/// The panel window's two handles, fetched together.
+///
+/// They have to be fetched **separately** from now on. The AI view (R9) uses
+/// `Window::add_child` to embed a site webview *inside* the panel, and from that
+/// moment the panel window holds **two** webviews. `Manager::get_webview_window()`
+/// decides by `Window::is_webview_window()`, i.e. "exactly one webview per window"
+/// (`tauri-2.11.5/src/lib.rs:576`), so it answers `None` for the panel while a
+/// view is open - and the panel's whole core (focus-loss auto-hide,
+/// `toggle_panel`, the pixel sampler, `arm_panel`) is built on that query.
+///
+/// The window and its own webview both stay alive and keep working, so the panel
+/// is reached through `panel()`: window operations on `win`, DOM on `wv`.
+/// Measured 2026-10-16: `get_window`/`get_webview` both `Some`, and
+/// `hide`/`show`/`is_visible`/`outer_position` all behave while a child is attached.
+/// `Panel::hwnd` hands back this instead of a bare `isize` so every call site
+/// keeps the `.hwnd().ok().map(|h| h.0 as isize)` shape it had with
+/// `WebviewWindow`, rather than each one having to be rewritten.
+struct PanelHwnd(isize);
+
+#[derive(Clone)]
+struct Panel {
+    win: tauri::Window,
+    wv: tauri::Webview,
+}
+
+impl Panel {
+    fn show(&self) -> tauri::Result<()> {
+        self.win.show()
+    }
+    fn hide(&self) -> tauri::Result<()> {
+        self.win.hide()
+    }
+    fn close(&self) -> tauri::Result<()> {
+        self.win.close()
+    }
+    fn destroy(&self) -> tauri::Result<()> {
+        self.win.destroy()
+    }
+    fn set_focus(&self) -> tauri::Result<()> {
+        self.win.set_focus()
+    }
+    fn is_visible(&self) -> tauri::Result<bool> {
+        self.win.is_visible()
+    }
+    fn outer_position(&self) -> tauri::Result<tauri::PhysicalPosition<i32>> {
+        self.win.outer_position()
+    }
+    fn set_position(&self, p: tauri::PhysicalPosition<i32>) -> tauri::Result<()> {
+        self.win.set_position(p)
+    }
+    fn scale_factor(&self) -> tauri::Result<f64> {
+        self.win.scale_factor()
+    }
+    fn set_always_on_top(&self, on: bool) -> tauri::Result<()> {
+        self.win.set_always_on_top(on)
+    }
+    fn set_ignore_cursor_events(&self, on: bool) -> tauri::Result<()> {
+        self.win.set_ignore_cursor_events(on)
+    }
+    fn start_dragging(&self) -> tauri::Result<()> {
+        self.win.start_dragging()
+    }
+    fn hwnd(&self) -> tauri::Result<PanelHwnd> {
+        self.win.hwnd().map(|h| PanelHwnd(h.0 as isize))
+    }
+    fn eval(&self, js: &str) -> tauri::Result<()> {
+        self.wv.eval(js)
+    }
+    /// The raw window, for the one thing this type cannot wrap: `add_child`,
+    /// which is how the AI view (R9) gets embedded.
+    fn window(&self) -> &tauri::Window {
+        &self.win
+    }
+}
+
+/// Every panel lookup goes through this. See `Panel` for why the old
+/// `get_webview_window("panel")` cannot be used once an AI view is open.
+trait PanelAccess {
+    fn panel(&self) -> Option<Panel>;
+}
+
+impl PanelAccess for AppHandle {
+    fn panel(&self) -> Option<Panel> {
+        Some(Panel {
+            win: self.get_window(PANEL_LABEL)?,
+            wv: self.get_webview(PANEL_LABEL)?,
+        })
+    }
+}
+
+/// `eval_string`/`js_str` used to take a `&WebviewWindow`. With an AI view open
+/// the panel is no longer one, and an AI view itself is a bare `Webview`, so eval
+/// is expressed against whichever handle is at hand instead of one concrete type.
+trait DomEval {
+    fn eval_js(
+        &self,
+        js: String,
+        cb: Box<dyn Fn(String) + Send + 'static>,
+    ) -> tauri::Result<()>;
+}
+
+impl DomEval for tauri::WebviewWindow {
+    fn eval_js(
+        &self,
+        js: String,
+        cb: Box<dyn Fn(String) + Send + 'static>,
+    ) -> tauri::Result<()> {
+        self.eval_with_callback(js, cb)
+    }
+}
+
+impl DomEval for tauri::Webview {
+    fn eval_js(
+        &self,
+        js: String,
+        cb: Box<dyn Fn(String) + Send + 'static>,
+    ) -> tauri::Result<()> {
+        self.eval_with_callback(js, cb)
+    }
+}
+
+impl DomEval for Panel {
+    fn eval_js(
+        &self,
+        js: String,
+        cb: Box<dyn Fn(String) + Send + 'static>,
+    ) -> tauri::Result<()> {
+        self.wv.eval_with_callback(js, cb)
+    }
+}
+
+/// One JS expression, with its string result. Used by `pin_selftest` to click the
+/// real 📌 button and to read its `aria-pressed` back - claims about the DOM can
+/// only be settled by the DOM.
+fn eval_string<W: DomEval + ?Sized>(window: &W, js: &str) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     window
-        .eval_with_callback(js, move |s| {
-            let _ = tx.send(s);
-        })
+        .eval_js(
+            js.to_string(),
+            Box::new(move |s| {
+                let _ = tx.send(s);
+            }),
+        )
         .ok()?;
     rx.recv_timeout(Duration::from_secs(3)).ok()
 }
@@ -2243,13 +2403,13 @@ fn pin_selftest(app: AppHandle) {
 
     let pinned = || PANEL_PINNED.load(Ordering::SeqCst);
     let visible = |app: &AppHandle| -> bool {
-        app.get_webview_window("panel")
+        app.panel()
             .map(|w| w.is_visible().unwrap_or(false))
             .unwrap_or(false)
     };
-    let gone = |app: &AppHandle| -> bool { app.get_webview_window("panel").is_none() };
+    let gone = |app: &AppHandle| -> bool { app.panel().is_none() };
     let position = |app: &AppHandle| -> (i32, i32) {
-        app.get_webview_window("panel")
+        app.panel()
             .and_then(|w| w.outer_position().ok())
             .map(|p| (p.x, p.y))
             .unwrap_or((0, 0))
@@ -2271,7 +2431,7 @@ fn pin_selftest(app: AppHandle) {
             toggle_panel(app);
             nap(500);
         }
-        let Some(p) = app.get_webview_window("panel") else {
+        let Some(p) = app.panel() else {
             return false;
         };
         let _ = p.show();
@@ -2296,7 +2456,7 @@ fn pin_selftest(app: AppHandle) {
     // Click 📌 through the panel's own DOM, then wait for the invoke round-trip.
     // Returns the pin state that actually landed.
     let click_pin = |app: &AppHandle| -> bool {
-        let Some(p) = app.get_webview_window("panel") else {
+        let Some(p) = app.panel() else {
             return pinned();
         };
         let mut ready = false;
@@ -2334,7 +2494,7 @@ fn pin_selftest(app: AppHandle) {
     // while pinned (R5). `eval_with_callback` hands the value back JSON-encoded,
     // so the surrounding quotes are stripped before it is compared.
     let transform = |app: &AppHandle| -> Option<String> {
-        app.get_webview_window("panel")
+        app.panel()
             .and_then(|p| {
                 eval_string(&p, "getComputedStyle(document.getElementById('pin')).transform")
             })
@@ -2361,7 +2521,7 @@ fn pin_selftest(app: AppHandle) {
     let pos0 = position(&app);
     let p8_pin = click_pin(&app);
     let pressed = app
-        .get_webview_window("panel")
+        .panel()
         .and_then(|p| eval_string(&p, "document.getElementById('pin').getAttribute('aria-pressed')"))
         .map(|s| s.trim_matches('"').to_string());
     nap(400);
@@ -2444,7 +2604,7 @@ fn pin_selftest(app: AppHandle) {
 
     // --- [P6] Esc still closes: the key handler is wired to close_panel.
     arm(&app);
-    if let Some(p) = app.get_webview_window("panel") {
+    if let Some(p) = app.panel() {
         eval_string(
             &p,
             "window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))",
@@ -2754,7 +2914,7 @@ fn todos_selftest(app: AppHandle) {
 /// `eval_with_callback` hands values back JSON-encoded, so a JS string arrives
 /// quoted; strip exactly one level of quoting (and its escapes). Fingerprints
 /// returned to this fn are deliberately quote-free, so one pass is enough.
-fn js_str(window: &tauri::WebviewWindow, js: &str) -> Option<String> {
+fn js_str<W: DomEval + ?Sized>(window: &W, js: &str) -> Option<String> {
     let raw = eval_string(window, js)?;
     let s = raw.trim().to_string();
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
@@ -2764,13 +2924,17 @@ fn js_str(window: &tauri::WebviewWindow, js: &str) -> Option<String> {
     }
 }
 
-/// Brings the panel up and waits for its six nav buttons — the precondition
-/// for every DOM assertion in [C3]/[C5]/[C6]. A missing window is a failure
+/// Brings the panel up and waits for its seven nav buttons — the precondition
+/// for every DOM assertion in [C3]/[C5]/[C6]/[A7]. A missing window is a failure
 /// the caller reports, never a panic.
-fn arm_panel(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+///
+/// The count is 7 since the AI tab (R9) landed. It tracks the navigation, so it
+/// moves with it: 5 → 6 (日历) → 7 (AI). It is not a pixel expectation and it is
+/// not a tolerance to loosen when something breaks.
+fn arm_panel(app: &AppHandle) -> Option<Panel> {
     for _ in 0..30 {
         let visible = app
-            .get_webview_window("panel")
+            .panel()
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(false);
         if visible {
@@ -2779,12 +2943,12 @@ fn arm_panel(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         toggle_panel(app);
         std::thread::sleep(Duration::from_millis(500));
     }
-    let p = app.get_webview_window("panel")?;
+    let p = app.panel()?;
     let _ = p.show();
     let _ = p.set_focus();
     for _ in 0..40 {
         if eval_string(&p, "String(document.querySelectorAll('#nav button').length)")
-            .map(|s| s.trim_matches('"') == "6")
+            .map(|s| s.trim_matches('"') == "7")
             .unwrap_or(false)
         {
             return Some(p);
@@ -2988,7 +3152,7 @@ fn cal_selftest(app: AppHandle) {
             }
         }
         Some(p) => {
-            // [C3] six nav items, 日历 right after 待办.
+            // [C3] seven nav items: AI (R9) sits right after 收藏夹.
             let nav = js_str(
                 &p,
                 "Array.from(document.querySelectorAll('#nav button')).map(b=>b.textContent).join(',')",
@@ -2996,7 +3160,7 @@ fn cal_selftest(app: AppHandle) {
             .unwrap_or_default();
             ck(
                 "C3",
-                nav == "监控,收藏夹,待办,日历,计时器,启动",
+                nav == "监控,收藏夹,AI,待办,日历,计时器,启动",
                 format!("nav = {nav}"),
             );
 
@@ -3340,6 +3504,9 @@ fn background(app: AppHandle, hwnd: HWND, baseline: RECT) {
         let cpu = cpu_percent(prev, now);
         prev = now;
         let (mem, mem_used_mb, mem_total_mb) = mem_stats();
+        // Global NIC counters (§9.14.7, G4): kernel-side read, microseconds; the
+        // rate math keeps the last good speed across dropped samples (G1).
+        traffic::tick_sample();
 
         EMITTED.fetch_add(1, Ordering::SeqCst);
         // Today's spend comes from a cached snapshot refreshed by its own
@@ -3387,6 +3554,7 @@ fn background(app: AppHandle, hwnd: HWND, baseline: RECT) {
             go,
             capsule_source,
             timer: timer_payload,
+            net: traffic::snapshot(),
         };
         if let Ok(mut slot) = LAST_METRICS.lock() {
             *slot = Some(payload.clone());
@@ -3506,6 +3674,10 @@ fn main() {
             web::web_url_get,
             web::web_url_set,
             web::open_web,
+            ai::ai_list,
+            ai::open_ai,
+            ai::close_ai,
+            report_net,
             panel_pin,
             opencode::opencode_get,
             opencode::opencode_set,
@@ -3523,6 +3695,9 @@ fn main() {
             // OpenCode Go settings + 300s poller (no-op network until OC_key set).
             opencode::init(app.handle());
             opencode::spawn_poller_once();
+
+            // Global NIC traffic (§9.14.7): sampled on the 1s metrics tick
+            // (traffic::tick_sample), no poller thread needed.
 
             // The `UA` menu on the browser window (R6) dispatches through one
             // global listener; the window rebuild it triggers runs on a worker
@@ -3723,6 +3898,43 @@ fn main() {
                 let h = app.handle().clone();
                 std::thread::spawn(move || {
                     opencode::selftest(h);
+                    std::thread::sleep(Duration::from_millis(200));
+                    flush_log();
+                    std::process::exit(0);
+                });
+            }
+
+            // Global NIC traffic seam (ZT_NET=1, #22 §9.14.7): G1–G3 pure parts
+            // plus G4's live sampling (in-session provable — no webview), then
+            // G5 rides the real 1s pipeline in a user session (capsule paint +
+            // DOM report).
+            if std::env::var("ZT_NET").map(|v| v == "1").unwrap_or(false) {
+                std::thread::spawn(move || {
+                    traffic::selftest();
+                    // G5 rides the real 1s metrics pipeline: give the tick time
+                    // to land several samples and the capsule time to paint +
+                    // report (only meaningful in a user session).
+                    std::thread::sleep(Duration::from_secs(7));
+                    let snap = traffic::snapshot();
+                    let reported: Option<String> =
+                        LAST_NET.lock().ok().and_then(|s| s.clone());
+                    let g5 = matches!(&reported, Some(text) if !text.is_empty());
+                    crate::log(format!(
+                        "[G5 VERDICT] {} - snapshot={snap:?} capsule painted {reported:?}",
+                        if g5 { "PASS" } else { "FAIL" }
+                    ));
+                    std::thread::sleep(Duration::from_millis(200));
+                    flush_log();
+                    std::process::exit(0);
+                });
+            }
+
+            // AI aggregation menu seam (ZT_AI=1, R9): runs [A1]–[A10] then exits.
+            // [A8] is the regression run wrapped around this seam.
+            if std::env::var("ZT_AI").map(|v| v == "1").unwrap_or(false) {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    ai::selftest(h);
                     std::thread::sleep(Duration::from_millis(200));
                     flush_log();
                     std::process::exit(0);

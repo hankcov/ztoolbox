@@ -15,6 +15,8 @@ const el = {
   cpu: document.getElementById("v-cpu"),
   mem: document.getElementById("v-mem"),
   used: document.getElementById("v-used"),
+  netUp: document.getElementById("v-up"),
+  netDown: document.getElementById("v-down"),
   t1: document.getElementById("t-cpu"),
   t2: document.getElementById("t-mem"),
   t3: document.getElementById("t-used"),
@@ -48,6 +50,7 @@ listen("appearance-changed", (event) => applyAppearance(event.payload)).catch(
 let metricsReceived = 0;
 let lastMetricsAt = 0;
 let lastRows = null;
+let lastNet = null;
 let timerMode = false;
 
 // Compact percent for a 48px capsule row. Mirrors opencode.rs::compact_pct:
@@ -107,6 +110,28 @@ function onMetrics(payload) {
   el.used.textContent = used;
   el.live.classList.remove("stale");
 
+  // FlClash speed (#22 §9.14): labels are pre-formatted Rust-side (N3). null =
+  // controller unreachable/absent — rows go idle-grey with "—". The live dot
+  // keeps its own meaning (metrics pipeline is alive either way).
+  const net = payload.net;
+  const netUp = net ? net[0] : "—";
+  const netDown = net ? net[1] : "—";
+  el.netUp.textContent = netUp;
+  el.netDown.textContent = netDown;
+  el.netUp.classList.toggle("idle", !net);
+  el.netDown.classList.toggle("idle", !net);
+
+  // N5 seam: what the capsule actually painted, on change only. Sent before the
+  // timer branch so the report never depends on which mode is active. A net
+  // change also re-reports geometry — the widest "1.88M" must be measured too,
+  // not just the three rows above.
+  const netRow = `${netUp}|${netDown}`;
+  if (netRow !== lastNet) {
+    lastNet = netRow;
+    invoke("report_net", { text: netRow }).catch(() => {});
+    reportGeometry();
+  }
+
   // Countdown owns the whole capsule while active (horizontal 160x48).
   const t = payload.timer;
   if (t && t.active) {
@@ -152,7 +177,7 @@ function reportGeometry() {
   let widestText = "";
   const nodes = timerMode
     ? [el.timerVal, el.timerTag]
-    : [el.cpu, el.mem, el.used];
+    : [el.cpu, el.mem, el.used, el.netUp, el.netDown];
   for (const node of nodes) {
     if (!node) continue;
     const r = node.getBoundingClientRect();

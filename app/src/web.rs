@@ -30,8 +30,11 @@ const MAX_URL_LEN: usize = 2048;
 /// R6: the two mobile presets. Complete, current strings - a site chooses its
 /// mobile layout off these tokens, so a shortened "looks like a phone" string
 /// would silently fall back to the desktop page and the test could not tell.
-const ANDROID_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
-const IPHONE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+/// `IPHONE_UA` is also what the AI view (R9) always uses: that view is ~341px
+/// wide, and a desktop UA there makes the site render its desktop breakpoint
+/// squeezed into a phone. The Android preset stays for the browser's menu.
+pub const ANDROID_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+pub const IPHONE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
 /// The three menu states. Desktop deliberately carries **no** `user_agent`
 /// call: the browser must keep WebView2's own UA rather than a hand-copied
@@ -146,7 +149,10 @@ fn save(app: &AppHandle, s: &WebSettings) -> Result<(), String> {
 /// Every acceptance check runs through this one gate: a scheme allow-list, a
 /// non-empty host and a length bound. Rejected input never reaches the store and
 /// never reaches a window builder (W2).
-fn validate(raw: &str) -> Result<Url, String> {
+///
+/// The AI menu (R9) routes its table through the same gate: the table is ours,
+/// but a typo in it would still be a live bug, and one gate means one answer.
+pub fn validate(raw: &str) -> Result<Url, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("网址为空".to_string());
@@ -184,27 +190,84 @@ pub fn web_url_set(app: AppHandle, url: String) -> Result<String, String> {
 /// R1: open the stored URL. A live `browser` window is reused (W4), so the
 /// panel's 🌐 button behaves like "go there", not "spawn tabs". A window that
 /// has to be *built* takes the current UA, geometry and menu with it (R6).
-#[tauri::command]
+///
+/// `async` is load-bearing, not decoration: a sync command runs on the
+/// event-loop thread, and on Windows a window build round-trips through that very
+/// thread — so the first 🌐 click (the one that has to build) would wait on a
+/// thread that is waiting for it. `PLAN.md` §五.3 records this exact deadlock for
+/// the panel, and tauri 2.11.5's `WebviewWindowBuilder` says the same: "on
+/// Windows, this function deadlocks when used in a synchronous command … use
+/// async commands and separate threads". The `async` attribute keeps this a plain
+/// sync fn for Rust callers and only moves the IPC path off the loop. Note that
+/// W1–W6 could never have caught it: they call `open_web` from a worker thread,
+/// which is the one context where the sync form is safe.
+#[tauri::command(async)]
 pub fn open_web(app: AppHandle) -> Result<String, String> {
     let stored = load(&app).url;
     let url = validate(&stored).map_err(|e| format!("还没有可用的网址：{e}"))?;
+    let title = url.host_str().unwrap_or("web").to_string();
+    open_in_window(&app, "browser", &title, &url, true, "WEB")?;
+    Ok(url.to_string())
+}
 
-    if let Some(existing) = app.get_webview_window("browser") {
+/// One window per label: reuse it if it is alive, otherwise build it.
+///
+/// Shared by the panel's 🌐 (`browser`, R1) and the AI menu (`ai-<key>`, R9), so
+/// "the second click reuses the window" has exactly one implementation. `tag`
+/// only shapes the log line; `with_menu` is `true` for `browser` alone — the
+/// UA menu (R6) belongs to that window, and `switch_ua` only knows `browser`.
+///
+/// Callers must not be on the event-loop thread: building a window round-trips
+/// through the loop, the same deadlock class as `cookies_for_url`.
+pub fn open_in_window(
+    app: &AppHandle,
+    label: &str,
+    title: &str,
+    url: &Url,
+    with_menu: bool,
+    tag: &str,
+) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window(label) {
         existing.navigate(url.clone()).map_err(|e| e.to_string())?;
         let _ = existing.show();
         let _ = existing.set_focus();
-        crate::log(format!("[WEB] browser window reused -> {url}"));
-        return Ok(url.to_string());
+        crate::log(format!("[{tag}] {label} window reused -> {url}"));
+        return Ok(());
     }
 
     let ua = current_ua();
-    let window = build_browser(&app, &url, ua)?;
-    let (w, h) = window.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
-    crate::log(format!(
-        "[WEB] browser window created {w}x{h} ({}) -> {url}",
-        ua.label()
-    ));
-    Ok(url.to_string())
+    // A window that was *just* destroyed keeps its label reserved until the
+    // event loop has processed the destroy, and a build in that gap fails with
+    // "a webview with label `x` already exists" (the same hazard `switch_ua`
+    // waits out by hand). Closing a site's window and clicking its card again is
+    // one continuous user gesture, so the build gets a short bounded retry
+    // rather than handing that internal detail back as the user's error. The
+    // retry cannot mask a real failure: whatever the last error was is what
+    // still gets returned after the fifth attempt.
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        match build_window(app, label, title, url, ua, with_menu) {
+            Ok(window) => {
+                let (w, h) = window.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
+                crate::log(format!(
+                    "[{tag}] {label} window created {w}x{h} ({}) -> {url}",
+                    ua.label()
+                ));
+                return Ok(());
+            }
+            Err(e) => {
+                last_err = e;
+                if attempt < 4 {
+                    crate::log(format!(
+                        "[{tag}] {label} build attempt {} failed, retrying: {last_err}",
+                        attempt + 1
+                    ));
+                    nap(120);
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 /// The `UA` menu, rebuilt from `UA_STATE` every time a browser window is
@@ -254,13 +317,29 @@ fn menu_checked(win: &WebviewWindow, id: &str) -> Option<bool> {
 
 fn build_browser(app: &AppHandle, url: &Url, ua: UaId) -> Result<WebviewWindow, String> {
     let title = url.host_str().unwrap_or("web").to_string();
+    build_window(app, "browser", &title, url, ua, true)
+}
+
+/// The one place a web window is built. The `browser` window passes
+/// `with_menu: true` (R6); the AI windows (R9) pass `false`, so the UA menu
+/// stays a property of `browser` and `switch_ua` keeps meaning what it says.
+fn build_window(
+    app: &AppHandle,
+    label: &str,
+    title: &str,
+    url: &Url,
+    ua: UaId,
+    with_menu: bool,
+) -> Result<WebviewWindow, String> {
     let (w, h) = ua.size();
-    let mut builder = WebviewWindowBuilder::new(app, "browser", WebviewUrl::External(url.clone()))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url.clone()))
         .title(title)
         // R1 decision (REQUIREMENTS §6): a real desktop window.
         .inner_size(w, h)
-        .focused(true)
-        .menu(browser_menu(app)?);
+        .focused(true);
+    if with_menu {
+        builder = builder.menu(browser_menu(app)?);
+    }
     if let Some(s) = ua.ua() {
         builder = builder.user_agent(s);
     }
@@ -380,29 +459,56 @@ fn close_browser(app: &AppHandle) {
 /// machine must still be able to pass W3/W4. The URL is logged as it moves so a
 /// stalled first navigation is visible rather than guessed at.
 fn wait_browser(app: &AppHandle, want: &Url, label: &str) -> (bool, bool) {
+    wait_window(app, "browser", want, label)
+}
+
+/// `wait_browser` for any label — the AI menu's seam (A3/A4/A5/A7) needs the same
+/// polling on `ai-<key>`. Same deadline, same logging, same "never assert page
+/// content" rule.
+///
+/// A window that is not there *yet* is not the same thing as one that is gone.
+/// When the caller is the panel (A7), the window is built by an async round trip
+/// — DOM click -> `invoke` -> Rust command -> `build_window` — so the first poll
+/// legitimately runs before the window exists. Absence therefore keeps the loop
+/// alive until the deadline; only the deadline decides. A window that really
+/// vanished still fails, it just takes the full 12s to say so.
+pub fn wait_window(app: &AppHandle, which: &str, want: &Url, label: &str) -> (bool, bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
     let mut last_logged: Option<String> = None;
     let mut next_beat = std::time::Instant::now();
+    let mut seen = false;
+    let mut visible = false;
+    let mut url_ok = false;
     loop {
-        let Some(win) = app.get_webview_window("browser") else {
-            crate::log(format!("[{label}] browser window is gone"));
-            return (false, false);
-        };
-        let visible = win.is_visible().unwrap_or(false);
-        let url = win.url().map(|u| u.to_string()).unwrap_or_default();
-        let url_ok = win.url().map(|u| u == *want).unwrap_or(false);
-        let now = std::time::Instant::now();
-        if last_logged.as_deref() != Some(url.as_str()) || now >= next_beat {
-            crate::log(format!("[{label}] poll: visible={visible} url={url}"));
-            last_logged = Some(url.clone());
-            next_beat = now + std::time::Duration::from_secs(3);
+        if let Some(win) = app.get_webview_window(which) {
+            seen = true;
+            visible = win.is_visible().unwrap_or(false);
+            let url = win.url().map(|u| u.to_string()).unwrap_or_default();
+            url_ok = win.url().map(|u| u == *want).unwrap_or(false);
+            let now = std::time::Instant::now();
+            if last_logged.as_deref() != Some(url.as_str()) || now >= next_beat {
+                crate::log(format!("[{label}] poll: visible={visible} url={url}"));
+                last_logged = Some(url);
+                next_beat = now + std::time::Duration::from_secs(3);
+            }
+            if visible && url_ok {
+                return (true, true);
+            }
         }
-        if visible && url_ok {
-            return (true, true);
-        }
-        if now > deadline {
+        if std::time::Instant::now() > deadline {
+            let last = app
+                .get_webview_window(which)
+                .and_then(|w| w.url().ok())
+                .map(|u| u.to_string())
+                .unwrap_or_else(|| {
+                    if seen {
+                        "<gone>".to_string()
+                    } else {
+                        "<never appeared>".to_string()
+                    }
+                });
             crate::log(format!(
-                "[{label}] timeout after 12s: visible={visible} url={url} want={want}"
+                "[{label}] timeout after 12s: visible={visible} url={last} want={want}"
             ));
             return (visible, url_ok);
         }

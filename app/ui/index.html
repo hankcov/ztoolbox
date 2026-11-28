@@ -79,6 +79,42 @@
         letter-spacing: -0.02em;
       }
 
+      /* --------------------------------------- FlClash speed row (#22, plan A) */
+      /* Single row (2026-11-20 用户定稿): up/down values joined by "/". Direction
+         is carried by colour alone (amber = up, blue = down — same palette as
+         the approved mock). Capsule is 56px wide since the single-row change,
+         so even the worst case "1.8M/1.8M" fits at 11px; overflow:hidden is
+         kept as a guard. */
+      .net-row {
+        flex-direction: row;
+        justify-content: center;
+        gap: 3px;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .net-row .speed {
+        font-size: 11px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+      }
+      .net-row .speed.up {
+        color: #d29922;
+      }
+      .net-row .speed.down {
+        color: #58a6ff;
+      }
+      .net-row .sep {
+        font-size: 10px;
+        color: #8b949e;
+        line-height: 1.15;
+      }
+      .net-row .speed.idle {
+        color: #8b949e;
+        font-weight: 400;
+      }
+
       #v-cpu,
       #v-mem {
         font-size: 14px;
@@ -202,6 +238,14 @@
       <div class="row">
         <span class="tag" id="t-used">已用</span>
         <span class="val" id="v-used">--</span>
+      </div>
+      <!-- FlClash live speed (#22 §9.14, plan A single-row): up / down in one
+           line, direction by colour (amber up, blue down). Pre-formatted
+           Rust-side (N3). -->
+      <div class="row net-row">
+        <span class="speed up" id="v-up">—</span>
+        <span class="sep">/</span>
+        <span class="speed down" id="v-down">—</span>
       </div>
       <div id="timer-block">
         <span id="timer-tag">计时</span>

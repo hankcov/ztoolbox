@@ -600,6 +600,178 @@
 
       .fav-del:hover { background: var(--danger-bg); color: var(--hot); }
 
+      /* --------------------------------------------------------------- AI (R9) */
+      .ai-group {
+        margin: 0 0 16px;
+      }
+
+      .ai-group h2 {
+        margin: 0 0 8px;
+        font-size: var(--fs-meta);
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+
+      .ai-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .ai-card {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 11px 14px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--ctl-r);
+        background: var(--raised);
+        color: var(--ink);
+        font-family: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .ai-card:hover {
+        border-color: var(--accent);
+        background: var(--hover);
+      }
+
+      .ai-card[disabled] {
+        opacity: 0.55;
+        cursor: default;
+      }
+
+      /* A monogram, not a logo: no network fetch, no bundled image, and the card
+         survives a site rebrand. Two-letter names still fit one glyph-wise
+         because every row here is Latin-initial (DeepSeek / Kimi / ChatGPT). */
+      .ai-mono {
+        flex: 0 0 28px;
+        height: 28px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 8px;
+        background: rgb(59 108 240 / 0.18);
+        color: var(--accent-hi);
+        font-size: var(--fs-body);
+        font-weight: 600;
+      }
+
+      .ai-main {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .ai-name {
+        display: block;
+        font-size: var(--fs-body);
+        font-weight: 600;
+      }
+
+      .ai-note,
+      .ai-host {
+        display: block;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .ai-status {
+        margin-top: 10px;
+        font-size: var(--fs-meta);
+        color: var(--muted);
+      }
+
+      .ai-status.err {
+        color: var(--hot);
+      }
+
+      /* The site runs *inside* this pane now (R9 second form, 2026-10-16): no
+         separate window, no phone bezel, no transform: scale. The content area is
+         341x640 and the bar below takes 34 of it, which leaves 341x606 — an
+         aspect of 0.563 against the iPhone's 0.562. So the pane *is* the phone
+         viewport, and the site lays itself out for mobile on its own; that is why
+         the view always carries a phone user agent. */
+      #content.ai-mode {
+        padding: 0;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .ai-view {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .ai-view-bar {
+        flex: 0 0 34px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 10px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .ai-back {
+        flex: 0 0 auto;
+        width: 26px;
+        height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--ctl-r);
+        background: transparent;
+        color: var(--muted);
+        font-size: var(--fs-value);
+        line-height: 1;
+        cursor: pointer;
+      }
+
+      .ai-back:hover {
+        background: var(--hover);
+        color: var(--ink);
+      }
+
+      .ai-view-name {
+        font-size: var(--fs-body);
+        font-weight: 600;
+      }
+
+      .ai-view-host {
+        font-size: var(--fs-meta);
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* The site's webview is a native child window laid *over* this box, so the
+         box itself must stay empty and paint nothing. It exists to tell Rust
+         which rectangle to fill — the panel owns the layout, Rust only fills it. */
+      .ai-view-slot {
+        flex: 1;
+        min-height: 0;
+      }
+
+      /* Status sits at the far end of the bar and yields before it can push the
+         bar taller: the slot's rectangle must not move once Rust has filled it. */
+      .ai-view-bar .ai-status {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        text-align: right;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       /* ---------------------------------------------------------------- todos */
       .todo-bar {
         display: flex;
@@ -1222,12 +1394,6 @@
         <span class="title">ztoolbox</span>
         <span class="spacer"></span>
         <button
-          id="web"
-          title="在独立窗口打开网页"
-          type="button"
-          aria-label="打开外部网页窗口"
-        >🌐</button>
-        <button
           id="pin"
           title="钉住（失焦不隐藏）"
           type="button"
@@ -1291,6 +1457,11 @@
               autocomplete="off"
             />
           </label>
+          <!-- R9 (2026-10-16): the titlebar 🌐 button was removed at the user's
+               request. The capability did not go anywhere — `open_web` and the
+               `browser` window are untouched — so the entry lives here now, next
+               to the address it opens. -->
+          <button id="web-open" type="button">打开网页窗口</button>
           <div id="web-status"></div>
         </div>
         <button id="close" title="关闭" aria-label="关闭面板">&times;</button>
@@ -1308,6 +1479,9 @@
       const TABS = {
         monitor: { label: "监控" },
         fav: { label: "收藏夹" },
+        // R9: the AI menu. Insertion order here *is* the navigation order, so
+        // [A7]'s expected string changes whenever a tab is added.
+        ai: { label: "AI" },
         todo: { label: "待办" },
         calendar: { label: "日历" },
         timer: { label: "计时器" },
@@ -1326,6 +1500,16 @@
       // because render() → renderMonitor() reads it on first paint, and a later
       // `let` would put it in the temporal dead zone and abort the whole script.
       let opState = null;
+      // The AI list (R9). Declared here for the same reason as opState: render()
+      // can reach the AI branch before the AI section further down runs, and a
+      // later `let` would leave these in the temporal dead zone.
+      let aiSites = null;
+      let aiStatus = "";
+      let aiFailed = false;
+      // Which site's view is up in the content pane, or null for the card list.
+      // The site itself is a Rust-side child webview; this only tracks which chrome
+      // to draw, so the two cannot disagree about *whether* a view is up.
+      let aiOpenKey = null;
 
       const gb = (mb) => (mb / 1024).toFixed(1);
       const level = (pct) => (pct >= 90 ? "hot" : pct >= 70 ? "warn" : "");
@@ -2181,6 +2365,9 @@
 
       function render() {
         content.classList.remove("cal-mode");
+        // Re-added by `renderAiView` alone, so leaving the AI tab cannot leave the
+        // padded-out pane behind on whatever is drawn next.
+        content.classList.remove("ai-mode");
         for (const b of nav.children) {
           const on = b.dataset.tab === current;
           b.classList.toggle("active", on);
@@ -2199,6 +2386,16 @@
             content.innerHTML = `<h1>收藏夹</h1><p class="note">加载中…</p>`;
           } else {
             renderFavorites();
+          }
+          return;
+        }
+
+        if (current === "ai") {
+          if (aiSites === null) {
+            loadAiSites();
+            content.innerHTML = `<h1>AI</h1><p class="note">加载中…</p>`;
+          } else {
+            renderAi();
           }
           return;
         }
@@ -2239,10 +2436,14 @@
         b.textContent = t.label;
         b.dataset.tab = key;
         b.addEventListener("click", () => {
+          const leavingAi = current === "ai" && key !== "ai" && !!aiOpenKey;
           current = key;
           // Every trip into the calendar lands on today (month + scroll).
           if (key === "calendar") calEnter();
           render();
+          // The site is a native window laid *over* the content pane, so it has to
+          // come down rather than sit on top of whatever is drawn next.
+          if (leavingAi) aiBack();
         });
         nav.appendChild(b);
       }
@@ -2302,7 +2503,10 @@
       });
 
       // -------------------------------------------------------------- web (R1)
-      const webBtn = document.getElementById("web");
+      // The titlebar 🌐 is gone (R9, 2026-10-16). The capability is untouched —
+      // `open_web` and the `browser` window both still work — so this is only a
+      // move of the entry point into ⚙, next to the address it opens.
+      const webOpen = document.getElementById("web-open");
       const webErr = document.getElementById("web-err");
       const webUrl = document.getElementById("web-url");
       const webStatus = document.getElementById("web-status");
@@ -2349,8 +2553,8 @@
         saveWebUrl();
       });
 
-      webBtn.addEventListener("click", async () => {
-        webBtn.disabled = true;
+      webOpen.addEventListener("click", async () => {
+        webOpen.disabled = true;
         try {
           const url = await invoke("open_web");
           webErr.hidden = true;
@@ -2359,11 +2563,136 @@
           showWebError("打开失败：" + e);
           webStatus.textContent = "错误：" + e;
         } finally {
-          webBtn.disabled = false;
+          webOpen.disabled = false;
         }
       });
 
       loadWebUrl();
+
+      // --------------------------------------------------------------- AI (R9)
+      // The list itself lives in Rust (`ai_list`); this side only draws it.
+      // "One window per site" is a Rust-side rule (`open_ai` → label `ai-<key>`),
+      // so clicking a card whose window is already open just brings it forward
+      // instead of navigating away from a conversation in progress.
+      async function loadAiSites() {
+        try {
+          aiSites = await invoke("ai_list");
+          aiFailed = false;
+          aiStatus = "";
+        } catch (e) {
+          aiSites = [];
+          aiFailed = true;
+          aiStatus = "读取清单失败：" + e;
+        }
+        if (current === "ai") renderAi();
+      }
+
+      function aiHost(url) {
+        try {
+          return new URL(url).host;
+        } catch (e) {
+          return url;
+        }
+      }
+
+      function renderAi() {
+        if (aiOpenKey) {
+          renderAiView();
+          return;
+        }
+        const groups = [];
+        for (const site of aiSites) {
+          let g = groups.find((x) => x.name === site.group);
+          if (!g) {
+            g = { name: site.group, items: [] };
+            groups.push(g);
+          }
+          g.items.push(site);
+        }
+        const card = (s) =>
+          `<button class="ai-card" type="button" data-ai="${escapeHtml(s.key)}"` +
+          ` title="在面板里以手机样式打开 ${escapeHtml(s.name)}">` +
+          `<span class="ai-mono">${escapeHtml(s.name.slice(0, 1))}</span>` +
+          `<span class="ai-main">` +
+          `<span class="ai-name">${escapeHtml(s.name)}</span>` +
+          `<span class="ai-note">${escapeHtml(s.note)}</span>` +
+          `<span class="ai-host">${escapeHtml(aiHost(s.url))}</span>` +
+          `</span></button>`;
+        content.classList.remove("ai-mode");
+        content.innerHTML =
+          `<h1>AI</h1>` +
+          `<p class="note">点一下在这里打开，手机样式铺满内容区。同时只开一个，切走即关闭。</p>` +
+          groups
+            .map(
+              (g) =>
+                `<div class="ai-group"><h2>${escapeHtml(g.name)}</h2>` +
+                `<div class="ai-grid">${g.items.map(card).join("")}</div></div>`
+            )
+            .join("") +
+          `<div class="ai-status${aiFailed ? " err" : ""}">${escapeHtml(aiStatus)}</div>`;
+      }
+
+      // The view's chrome. `.ai-view-slot` is deliberately empty: the site is a
+      // native webview laid over it by Rust, and that box is how Rust learns which
+      // rectangle to fill. The panel owns the layout; Rust only fills the box.
+      function renderAiView() {
+        const s = aiSites.find((x) => x.key === aiOpenKey);
+        if (!s) {
+          aiOpenKey = null;
+          renderAi();
+          return;
+        }
+        content.classList.add("ai-mode");
+        content.innerHTML =
+          `<div class="ai-view">` +
+          `<div class="ai-view-bar">` +
+          `<button class="ai-back" type="button" aria-label="返回 AI 列表">←</button>` +
+          `<span class="ai-view-name">${escapeHtml(s.name)}</span>` +
+          `<span class="ai-view-host">${escapeHtml(aiHost(s.url))}</span>` +
+          `<span class="ai-status${aiFailed ? " err" : ""}">${escapeHtml(aiStatus)}</span>` +
+          `</div>` +
+          `<div class="ai-view-slot"></div>` +
+          `</div>`;
+      }
+
+      // Order matters: the chrome has to exist *before* Rust is asked to build the
+      // view, because Rust reads `.ai-view-slot` off this very document to learn
+      // where to put it. Two frames of delay make sure the rect is the laid-out
+      // one rather than the previous tab's.
+      async function aiOpen(key) {
+        aiOpenKey = key;
+        aiFailed = false;
+        aiStatus = "";
+        if (current === "ai") renderAi();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        try {
+          const url = await invoke("open_ai", { key });
+          aiFailed = false;
+          aiStatus = "已打开：" + aiHost(url);
+        } catch (e) {
+          aiFailed = true;
+          aiStatus = "打开失败：" + e;
+          aiOpenKey = null;
+        }
+        if (current === "ai") renderAi();
+      }
+
+      // Leaving the AI tab takes the view down too: the site is a native window
+      // laid over the content pane, so it would sit on top of whatever the next
+      // tab draws. Closing it here is the same rule the sites follow among
+      // themselves — one view at a time.
+      async function aiBack() {
+        aiOpenKey = null;
+        aiFailed = false;
+        aiStatus = "";
+        try {
+          await invoke("close_ai");
+        } catch (e) {
+          aiFailed = true;
+          aiStatus = "关闭失败：" + e;
+        }
+        if (current === "ai") renderAi();
+      }
 
       // -------------------------------------------------------------- pin (R4)
       // The state itself lives in Rust and resets with the window, so the button
@@ -2584,6 +2913,16 @@
         }
         if (e.target.id === "fav-add") {
           favAdd();
+          return;
+        }
+        // --- AI (R9) ---
+        if (e.target.closest(".ai-back")) {
+          aiBack();
+          return;
+        }
+        const aiCard = e.target.closest(".ai-card[data-ai]");
+        if (aiCard) {
+          aiOpen(aiCard.dataset.ai);
           return;
         }
         const del = e.target.closest("[data-del]");
